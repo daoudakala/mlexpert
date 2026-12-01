@@ -99,7 +99,11 @@ class RepositoryReporting:
         Les écritures postérieures à `date_fin` sont ignorées ; validées
         uniquement. Sur l'exercice entier (`date_debut` = début d'exercice)
         les à-nouveaux se réduisent donc au journal RAN."""
-        est_ran = Journal.type_journal == TypeJournal.A_NOUVEAUX.value
+        # Journal de report à nouveau : par son type, OU par son code « AN »
+        # (un journal AN créé autrefois avec un autre type reste un RAN) :
+        # ses écritures vont dans les colonnes « À nouveau », jamais dans les
+        # « Mouvements ».
+        est_ran = (Journal.type_journal == TypeJournal.A_NOUVEAUX.value) | (Journal.code == "AN")
         est_an = est_ran | (Ecriture.date_ecriture < date_debut)
         est_mv = ~est_ran & (Ecriture.date_ecriture >= date_debut)
 
@@ -145,7 +149,11 @@ class RepositoryReporting:
         tiers (40x/41x) et par tiers ; tiers_id est NULL pour les lignes sans
         tiers affecté. Mêmes règles d'à-nouveaux/mouvements que la balance
         générale ; validées uniquement."""
-        est_ran = Journal.type_journal == TypeJournal.A_NOUVEAUX.value
+        # Journal de report à nouveau : par son type, OU par son code « AN »
+        # (un journal AN créé autrefois avec un autre type reste un RAN) :
+        # ses écritures vont dans les colonnes « À nouveau », jamais dans les
+        # « Mouvements ».
+        est_ran = (Journal.type_journal == TypeJournal.A_NOUVEAUX.value) | (Journal.code == "AN")
         est_an = est_ran | (Ecriture.date_ecriture < date_debut)
         est_mv = ~est_ran & (Ecriture.date_ecriture >= date_debut)
 

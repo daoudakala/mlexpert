@@ -350,16 +350,17 @@ class ServiceTableauBord:
 
         resultats_n1: Resultats | None = None
         annee_precedente: int | None = None
-        precedent_id = exercice.exercice_precedent_id
-        if precedent_id is not None:
-            precedent = self.exercices.obtenir(precedent_id)
-            if precedent is not None:
-                annee_precedente = precedent.date_fin.year
-                debut_n1 = precedent.date_debut if periode_complete else _un_an_avant(debut)
-                fin_n1 = _un_an_avant(fin) if fin != exercice.date_fin else precedent.date_fin
-                resultats_n1 = calculer_resultats(
-                    self._lignes(precedent.id, date_debut=debut_n1, date_fin=fin_n1)
-                )
+        # N-1 = l'exercice qui précède N DANS LE TEMPS (par les dates) : on ne
+        # se fie pas au seul lien enregistré, qui peut être erroné.
+        avant = [a for a in self.exercices.lister(limite=1000) if a.date_fin < exercice.date_debut]
+        precedent = max(avant, key=lambda a: a.date_fin) if avant else None
+        if precedent is not None:
+            annee_precedente = precedent.date_fin.year
+            debut_n1 = precedent.date_debut if periode_complete else _un_an_avant(debut)
+            fin_n1 = _un_an_avant(fin) if fin != exercice.date_fin else precedent.date_fin
+            resultats_n1 = calculer_resultats(
+                self._lignes(precedent.id, date_debut=debut_n1, date_fin=fin_n1)
+            )
 
         def comparatif(nom: str) -> IndicateurComparatif:
             return _comparer(

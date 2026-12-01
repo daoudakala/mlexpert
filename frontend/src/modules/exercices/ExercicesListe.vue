@@ -26,6 +26,12 @@ const genererANouveaux = useMutationGenererANouveaux(entrepriseId);
 const { definir: definirExerciceActif } = useExerciceActif();
 const erreurANouveaux = ref<string | null>(null);
 
+// Les à-nouveaux se versent dans un exercice DÉJÀ créé : le bouton apparaît dès
+// qu'un exercice clôturé le précède dans le temps (lien enregistré ou non).
+function aUnPrecedentCloture(e: Exercice): boolean {
+  return (exercices.value ?? []).some((x) => x.statut === "cloture" && x.date_fin < e.date_debut);
+}
+
 async function genererANouveauxPour(e: Exercice): Promise<void> {
   erreurANouveaux.value = null;
   try {
@@ -176,7 +182,7 @@ function ouvrirPeriodes(e: Exercice): void {
               Rouvrir
             </button>
             <button
-              v-if="ligne.statut === 'ouvert' && ligne.exercice_precedent_id && aPermission('ecriture.creer')"
+              v-if="ligne.statut === 'ouvert' && aUnPrecedentCloture(ligne) && aPermission('ecriture.creer')"
               type="button"
               class="text-xs text-primary hover:underline"
               @click.stop="genererANouveauxPour(ligne)"

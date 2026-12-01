@@ -1577,9 +1577,14 @@ class ServiceComptabilite:
         d'en regénérer une, mais ici elle est validée directement, donc
         passerait par une extourne)."""
         exercice = self._obtenir_exercice_ou_lever(exercice_id)
-        if exercice.exercice_precedent_id is None:
+        precedent = self._trouver_exercice_precedent(exercice)
+        if precedent is None:
             raise ValidationMetier("Cet exercice n'a pas d'exercice précédent défini.")
-        precedent = self._obtenir_exercice_ou_lever(exercice.exercice_precedent_id)
+        if exercice.exercice_precedent_id != precedent.id:
+            # Exercice créé à la main, sans lien : on le rattache à l'exercice
+            # qui le précède dans le temps.
+            exercice.exercice_precedent_id = precedent.id
+            self.db.flush()
         if precedent.statut != StatutExercice.CLOTURE.value:
             raise ValidationMetier(
                 "L'exercice précédent doit être clôturé avant de générer les à-nouveaux."
@@ -1631,18 +1636,33 @@ class ServiceComptabilite:
             )
 
         reporting = RepositoryReporting(self.db, self.entreprise_id)
-        lignes: list[LigneSaisie] = []
+        # Solde (débit - crédit) de chaque compte de bilan à reporter.
+        soldes: dict[uuid.UUID, Decimal] = {}
         for compte_id, _numero, _libelle, classe, total_debit, total_credit in reporting.totaux_par_compte(
             precedent.id
         ):
             if classe not in self.CLASSES_BILAN:
                 continue
             solde = total_debit - total_credit
-            if solde == 0:
-                continue
+            if solde != 0:
+                soldes[compte_id] = solde
+
+        # Les comptes de gestion (6/7) ne sont pas reportés : les soldes des
+        # classes 1 à 5 ne s'équilibrent donc plus entre eux, et l'écart EST le
+        # résultat de l'exercice. Il est versé en 1301 (bénéfice, au crédit)
+        # ou en 1309 (perte, au débit) — résultat en instance d'affectation —
+        # soit 130100 / 130900 dans le plan à 6 chiffres.
+        ecart = sum(soldes.values(), Decimal("0"))
+        if ecart != 0:
+            numero_resultat = "130100" if ecart > 0 else "130900"
+            compte_resultat = self._compte_par_numero_ou_lever(numero_resultat)
+            soldes[compte_resultat.id] = soldes.get(compte_resultat.id, Decimal("0")) - ecart
+
+        lignes: list[LigneSaisie] = []
+        for compte_id, solde in soldes.items():
             if solde > 0:
                 lignes.append(LigneSaisie(compte_id=compte_id, debit=solde, libelle="À-nouveau"))
-            else:
+            elif solde < 0:
                 lignes.append(LigneSaisie(compte_id=compte_id, credit=-solde, libelle="À-nouveau"))
 
         if len(lignes) < 2:
@@ -1749,12 +1769,31 @@ class ServiceComptabilite:
         return resultat
 
     def _trouver_exercice_suivant(self, exercice: Exercice) -> Exercice | None:
+        """Exercice déjà créé qui suit celui-ci : celui qui lui est lié, sinon
+        le premier qui commence après sa fin (on ne recrée jamais un exercice
+        qui existe déjà)."""
         candidats = self.exercices.lister(limite=1000)
         for autre in candidats:
-            if autre.exercice_precedent_id == exercice.id:
+            if autre.exercice_precedent_id == exercice.id and autre.date_debut > exercice.date_fin:
                 return autre
-        lendemain = exercice.date_fin + timedelta(days=1)
-        return next((a for a in candidats if a.date_debut == lendemain), None)
+        suivants = [a for a in candidats if a.date_debut > exercice.date_fin]
+        return min(suivants, key=lambda a: a.date_debut) if suivants else None
+
+    def _trouver_exercice_precedent(self, exercice: Exercice) -> Exercice | None:
+        """Exercice qui précède dans le temps : le dernier qui finit avant le
+        début de celui-ci. Se fie aux dates, jamais au seul lien enregistré
+        (un lien erroné inverserait N et N-1)."""
+        avant = [a for a in self.exercices.lister(limite=1000) if a.date_fin < exercice.date_debut]
+        return max(avant, key=lambda a: a.date_fin) if avant else None
+
+    def _compte_par_numero_ou_lever(self, numero: str) -> Compte:
+        compte = self.comptes_globaux.obtenir_par_numero(numero) or self.comptes.obtenir_par_numero_extension(numero)
+        if compte is None:
+            raise ValidationMetier(
+                f"Le compte {numero} (résultat en instance d'affectation) est introuvable dans le plan "
+                "comptable : il est nécessaire pour reporter le résultat de l'exercice."
+            )
+        return compte
 
     def _creer_exercice_suivant(self, exercice: Exercice, *, auteur_id: uuid.UUID) -> Exercice:
         """Même durée en mois que l'exercice clôturé, à compter du lendemain."""

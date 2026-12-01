@@ -58,6 +58,26 @@ const ONGLETS_VALIDES: Onglet[] = [
   "balance", "comparaison", "resultat", "resultat-detaille", "bilan", "grand-livre",
   "echeancier", "balance-agee", "prevision-tresorerie", "pilotage",
 ];
+// Chaque entrée du menu ouvre UNE seule vue : on n'affiche donc ni la barre
+// d'onglets, ni les commandes qui ne concernent pas la vue (exercice pour
+// l'échéancier, export des états financiers pour une balance, etc.).
+const TITRES: Record<Onglet, string> = {
+  balance: "Balance générale",
+  comparaison: "Comparaison N / N-1",
+  resultat: "Compte de résultat",
+  "resultat-detaille": "Compte de résultat détaillé",
+  bilan: "Bilan",
+  "grand-livre": "Grand livre",
+  echeancier: "Échéancier",
+  "balance-agee": "Balance âgée",
+  "prevision-tresorerie": "Prévision de trésorerie",
+  pilotage: "Pilotage",
+};
+// Vues calculées sur l'exercice actif (les autres — échéancier, balance âgée,
+// prévision, pilotage — portent sur la situation actuelle de l'entreprise).
+const ONGLETS_EXERCICE: Onglet[] = ["balance", "comparaison", "resultat", "resultat-detaille", "bilan", "grand-livre"];
+const ONGLETS_ETATS_FINANCIERS: Onglet[] = ["resultat", "resultat-detaille", "bilan"];
+
 // Le menu latéral pointe vers cette page avec ?onglet=...&type=client|fournisseur.
 const route = useRoute();
 function ongletDepuisRoute(): Onglet {
@@ -67,6 +87,8 @@ function ongletDepuisRoute(): Onglet {
     : "balance";
 }
 const ongletActif = ref<Onglet>(ongletDepuisRoute());
+const dependDeLExercice = computed(() => ONGLETS_EXERCICE.includes(ongletActif.value));
+const estEtatFinancier = computed(() => ONGLETS_ETATS_FINANCIERS.includes(ongletActif.value));
 watch(
   () => route.query.onglet,
   () => {
@@ -238,18 +260,16 @@ async function exporter(): Promise<void> {
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-center justify-between">
-      <h1 class="text-lg font-semibold text-text">Tableaux de bord</h1>
-    </div>
+    <h1 class="text-lg font-semibold text-text">{{ TITRES[ongletActif] }}</h1>
 
-    <div class="flex items-center gap-3">
-      <p class="text-sm text-text-muted">
+    <div v-if="dependDeLExercice || estEtatFinancier" class="flex items-center gap-3">
+      <p v-if="dependDeLExercice" class="text-sm text-text-muted">
         Exercice actif :
         <span class="font-medium text-text">{{ exercice ? libelleExercice(exercice) : "aucun" }}</span>
         (modifiable en haut de l'écran)
       </p>
       <button
-        v-if="exerciceId"
+        v-if="estEtatFinancier && exerciceId"
         type="button"
         class="rounded-md border border-border px-3 py-2 text-sm font-medium text-text hover:bg-surface-muted disabled:opacity-50"
         :disabled="exportEnCours"
@@ -260,90 +280,7 @@ async function exporter(): Promise<void> {
       <p v-if="erreurExport" class="text-sm text-danger">{{ erreurExport }}</p>
     </div>
 
-    <div v-if="exerciceId" class="space-y-4">
-      <div class="flex gap-1 border-b border-border">
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'balance' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'balance'"
-        >
-          Balance générale
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'comparaison' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'comparaison'"
-        >
-          Comparaison N / N-1
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'resultat' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'resultat'"
-        >
-          Compte de résultat
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'resultat-detaille' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'resultat-detaille'"
-        >
-          Compte de résultat détaillé
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'bilan' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'bilan'"
-        >
-          Bilan
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'grand-livre' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'grand-livre'"
-        >
-          Grand livre
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'echeancier' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'echeancier'"
-        >
-          Échéancier
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'balance-agee' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'balance-agee'"
-        >
-          Balance âgée
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'prevision-tresorerie' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'prevision-tresorerie'"
-        >
-          Prévision trésorerie
-        </button>
-        <button
-          type="button"
-          class="px-3 py-2 text-sm"
-          :class="ongletActif === 'pilotage' ? 'border-b-2 border-primary font-medium text-primary' : 'text-text-muted'"
-          @click="ongletActif = 'pilotage'"
-        >
-          Pilotage
-        </button>
-      </div>
-
+    <div v-if="exerciceId || !dependDeLExercice" class="space-y-4">
       <div v-if="ongletActif === 'balance'" class="space-y-2">
         <p class="text-xs text-text-muted">Cliquer sur une ligne ouvre son grand livre.</p>
         <BaseDataTable
