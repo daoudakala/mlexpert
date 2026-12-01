@@ -21,19 +21,15 @@ import {
   useBilan,
   useCompteResultatDetaille,
   useCompteResultatSommaire,
-  useEcheancier,
   useGrandLivre,
   useMutationDetecterAlertes,
-  usePrevisionTresorerie,
   useTableauComptabilite,
   useTableauDirection,
 } from "./api";
 import type {
   LigneBalance,
   LigneBalanceComparee,
-  LigneEcheance,
   LigneGrandLivre,
-  LignePrevisionTresorerie,
   TrancheAgee,
   TypeTiersEcheancier,
 } from "./types";
@@ -50,13 +46,11 @@ type Onglet =
   | "resultat-detaille"
   | "bilan"
   | "grand-livre"
-  | "echeancier"
   | "balance-agee"
-  | "prevision-tresorerie"
   | "pilotage";
 const ONGLETS_VALIDES: Onglet[] = [
   "balance", "comparaison", "resultat", "resultat-detaille", "bilan", "grand-livre",
-  "echeancier", "balance-agee", "prevision-tresorerie", "pilotage",
+  "balance-agee", "pilotage",
 ];
 // Chaque entrée du menu ouvre UNE seule vue : on n'affiche donc ni la barre
 // d'onglets, ni les commandes qui ne concernent pas la vue (exercice pour
@@ -68,13 +62,11 @@ const TITRES: Record<Onglet, string> = {
   "resultat-detaille": "Compte de résultat détaillé",
   bilan: "Bilan",
   "grand-livre": "Grand livre",
-  echeancier: "Échéancier",
   "balance-agee": "Balance âgée",
-  "prevision-tresorerie": "Prévision de trésorerie",
   pilotage: "Pilotage",
 };
-// Vues calculées sur l'exercice actif (les autres — échéancier, balance âgée,
-// prévision, pilotage — portent sur la situation actuelle de l'entreprise).
+// Vues calculées sur l'exercice actif (les autres — balance âgée,
+// pilotage — portent sur la situation actuelle de l'entreprise).
 const ONGLETS_EXERCICE: Onglet[] = ["balance", "comparaison", "resultat", "resultat-detaille", "bilan", "grand-livre"];
 const ONGLETS_ETATS_FINANCIERS: Onglet[] = ["resultat", "resultat-detaille", "bilan"];
 
@@ -133,18 +125,7 @@ watch(
     if (valeur === "client" || valeur === "fournisseur") typeTiersEcheancier.value = valeur;
   },
 );
-const { data: echeancier, isLoading: chargementEcheancier } = useEcheancier(entrepriseId, typeTiersEcheancier);
 const { data: balanceAgee, isLoading: chargementBalanceAgee } = useBalanceAgee(entrepriseId, typeTiersEcheancier);
-
-// Prévision de trésorerie : PAS scopée à l'exercice sélectionné (projette
-// le solde bancaire actuel, indépendamment de l'exercice choisi dans le
-// menu déroulant ci-dessus), un seul sélecteur d'horizon.
-const horizonsDisponibles = [30, 60, 90, 180] as const;
-const horizonJours = ref<number>(90);
-const { data: prevision, isLoading: chargementPrevision } = usePrevisionTresorerie(
-  entrepriseId,
-  horizonJours,
-);
 
 const { data: balance, isLoading: chargementBalance } = useBalanceGenerale(entrepriseId, exerciceId);
 const { data: comparaison, isLoading: chargementComparaison } = useBalanceCompareeN1(entrepriseId, exerciceId);
@@ -197,17 +178,6 @@ const colonnesGrandLivre: ColonneTable<LigneGrandLivre>[] = [
   { cle: "solde_progressif", libelle: "Solde progressif" },
 ];
 
-const colonnesEcheancier: ColonneTable<LigneEcheance>[] = [
-  { cle: "date_ecriture", libelle: "Date" },
-  { cle: "numero_ecriture", libelle: "N° écriture" },
-  { cle: "code_tiers", libelle: "Tiers" },
-  { cle: "raison_sociale_tiers", libelle: "Raison sociale" },
-  { cle: "libelle", libelle: "Libellé" },
-  { cle: "montant", libelle: "Montant dû" },
-  { cle: "date_echeance", libelle: "Échéance" },
-  { cle: "jours_retard", libelle: "Retard" },
-];
-
 const colonnesBalanceAgee: ColonneTable<TrancheAgee>[] = [
   { cle: "code_tiers", libelle: "Tiers" },
   { cle: "raison_sociale_tiers", libelle: "Raison sociale" },
@@ -218,13 +188,6 @@ const colonnesBalanceAgee: ColonneTable<TrancheAgee>[] = [
   { cle: "jours_plus_90", libelle: "+90 j" },
   { cle: "echeance_inconnue", libelle: "Échéance inconnue" },
   { cle: "total", libelle: "Total" },
-];
-
-const colonnesPrevision: ColonneTable<LignePrevisionTresorerie>[] = [
-  { cle: "date_echeance", libelle: "Échéance" },
-  { cle: "libelle", libelle: "Libellé" },
-  { cle: "montant", libelle: "Montant" },
-  { cle: "solde_cumule", libelle: "Solde cumulé" },
 ];
 
 function formater(valeur: string): string {
@@ -528,7 +491,7 @@ async function exporter(): Promise<void> {
         </template>
       </div>
 
-      <div v-else-if="ongletActif === 'echeancier' || ongletActif === 'balance-agee'" class="space-y-2">
+      <div v-else-if="ongletActif === 'balance-agee'" class="space-y-2">
         <div class="flex gap-2">
           <button
             type="button"
@@ -548,93 +511,20 @@ async function exporter(): Promise<void> {
           </button>
         </div>
 
-        <template v-if="ongletActif === 'echeancier'">
-          <BaseDataTable
-            :colonnes="colonnesEcheancier"
-            :lignes="echeancier ?? []"
-            :chargement="chargementEcheancier"
-            message-vide="Aucune ligne ouverte (tout est lettré ou aucune écriture)."
-          >
-            <template #cell-numero_ecriture="{ valeur }">{{ valeur ?? "—" }}</template>
-            <template #cell-montant="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-date_echeance="{ valeur }">{{ valeur ?? "—" }}</template>
-            <template #cell-jours_retard="{ valeur }">
-              <span v-if="valeur == null" class="text-text-muted">—</span>
-              <span v-else-if="(valeur as number) > 0" class="text-danger">{{ valeur }} j</span>
-              <span v-else class="text-text-muted">à échoir</span>
-            </template>
-          </BaseDataTable>
-        </template>
-
-        <template v-else>
-          <BaseDataTable
-            :colonnes="colonnesBalanceAgee"
-            :lignes="balanceAgee ?? []"
-            :chargement="chargementBalanceAgee"
-            message-vide="Aucune ligne ouverte (tout est lettré ou aucune écriture)."
-          >
-            <template #cell-non_echu="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-jours_0_30="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-jours_31_60="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-jours_61_90="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-jours_plus_90="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-echeance_inconnue="{ valeur }">{{ formater(valeur as string) }}</template>
-            <template #cell-total="{ valeur }">{{ formater(valeur as string) }}</template>
-          </BaseDataTable>
-        </template>
-      </div>
-
-      <div v-else-if="ongletActif === 'prevision-tresorerie'" class="space-y-4">
-        <div class="flex items-center gap-2">
-          <label class="text-sm font-medium text-text">Horizon</label>
-          <button
-            v-for="h in horizonsDisponibles"
-            :key="h"
-            type="button"
-            class="rounded-md border px-3 py-1 text-sm"
-            :class="horizonJours === h ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-text-muted'"
-            @click="horizonJours = h"
-          >
-            {{ h }} j
-          </button>
-        </div>
-
-        <div v-if="chargementPrevision" class="text-sm text-text-muted">Chargement…</div>
-        <template v-else-if="prevision">
-          <div class="grid grid-cols-2 gap-4">
-            <div class="rounded-lg border border-border bg-surface p-6">
-              <p class="text-xs text-text-muted">Solde actuel</p>
-              <p class="text-lg font-semibold text-text">{{ formater(prevision.solde_actuel) }}</p>
-            </div>
-            <div class="rounded-lg border border-primary bg-primary/5 p-6">
-              <p class="text-xs text-text-muted">Solde projeté à {{ prevision.horizon_jours }} jours</p>
-              <p
-                class="text-lg font-semibold"
-                :class="Number(prevision.solde_final_projete) >= 0 ? 'text-success' : 'text-danger'"
-              >
-                {{ formater(prevision.solde_final_projete) }}
-              </p>
-            </div>
-          </div>
-
-          <BaseDataTable
-            :colonnes="colonnesPrevision"
-            :lignes="prevision.lignes"
-            :chargement="false"
-            message-vide="Aucune échéance connue sur cet horizon."
-          >
-            <template #cell-montant="{ valeur }">
-              <span :class="Number(valeur) >= 0 ? 'text-success' : 'text-danger'">{{ formater(valeur as string) }}</span>
-            </template>
-            <template #cell-solde_cumule="{ valeur }">{{ formater(valeur as string) }}</template>
-          </BaseDataTable>
-
-          <p class="text-xs text-text-muted">
-            Hors échéances : {{ Number(prevision.montant_sans_echeance_clients) !== 0 || Number(prevision.montant_sans_echeance_fournisseurs) !== 0
-              ? `créances clients sans date d'échéance ${formater(prevision.montant_sans_echeance_clients)} — dettes fournisseurs sans date d'échéance ${formater(prevision.montant_sans_echeance_fournisseurs)} (non inclus dans la projection ci-dessus)`
-              : "aucune" }}
-          </p>
-        </template>
+        <BaseDataTable
+          :colonnes="colonnesBalanceAgee"
+          :lignes="balanceAgee ?? []"
+          :chargement="chargementBalanceAgee"
+          message-vide="Aucune ligne ouverte (tout est lettré ou aucune écriture)."
+        >
+          <template #cell-non_echu="{ valeur }">{{ formater(valeur as string) }}</template>
+          <template #cell-jours_0_30="{ valeur }">{{ formater(valeur as string) }}</template>
+          <template #cell-jours_31_60="{ valeur }">{{ formater(valeur as string) }}</template>
+          <template #cell-jours_61_90="{ valeur }">{{ formater(valeur as string) }}</template>
+          <template #cell-jours_plus_90="{ valeur }">{{ formater(valeur as string) }}</template>
+          <template #cell-echeance_inconnue="{ valeur }">{{ formater(valeur as string) }}</template>
+          <template #cell-total="{ valeur }">{{ formater(valeur as string) }}</template>
+        </BaseDataTable>
       </div>
 
       <div v-else-if="ongletActif === 'pilotage'" class="space-y-6">
