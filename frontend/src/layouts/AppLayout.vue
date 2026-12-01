@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import { useAuth } from "@/core/auth/useAuth";
 import MenuLateral from "@/core/ui/MenuLateral.vue";
+import SelecteurExercice from "@/core/ui/SelecteurExercice.vue";
 import NotificationCloche from "@/modules/notifications/NotificationCloche.vue";
 
 const {
@@ -151,6 +152,8 @@ async function surDeconnexion(): Promise<void> {
               {{ c.entreprise.raison_sociale }}
             </option>
           </select>
+
+          <SelecteurExercice v-if="aPermission('exercice.consulter')" />
         </div>
 
         <NotificationCloche v-if="aPermission('notification.consulter')" />

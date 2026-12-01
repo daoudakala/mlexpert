@@ -11,18 +11,13 @@ import { messageErreur } from "@/core/api/erreurs";
 import { useAuth } from "@/core/auth/useAuth";
 import { formaterMontant } from "@/core/ui/formatage";
 import { useJournaux } from "@/modules/comptabilite/api";
-import { useExercices } from "@/modules/exercices/api";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { exporterGrandLivreGeneral, useGrandLivreGeneral, type FiltresGrandLivre } from "./api";
 
 const { contexteActif, aPermission } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
-const { data: exercices } = useExercices(entrepriseId);
-const exerciceId = ref<string | null>(null);
-watch(exercices, (liste) => {
-  if (exerciceId.value || !liste || liste.length === 0) return;
-  exerciceId.value = liste[liste.length - 1].id;
-});
+const { exerciceId } = useExerciceActif();
 
 // Liste des journaux pour le filtre (réservée à qui peut les consulter).
 const { data: journaux } = useJournaux(
@@ -54,11 +49,11 @@ function reinitialiser(): void {
   appliquer();
 }
 
-function surChangementExercice(): void {
+watch(exerciceId, () => {
   saisie.dateDebut = null;
   saisie.dateFin = null;
   appliquer();
-}
+});
 
 const { data: grandLivre, isLoading, isError, error } = useGrandLivreGeneral(
   entrepriseId,
@@ -125,18 +120,6 @@ async function exporter(): Promise<void> {
       class="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-surface p-4"
       @submit.prevent="appliquer"
     >
-      <div>
-        <label class="mb-1 block text-xs text-text-muted">Exercice</label>
-        <select
-          v-model="exerciceId"
-          class="rounded-md border border-border px-3 py-1.5 text-sm text-text"
-          @change="surChangementExercice"
-        >
-          <option v-for="e in exercices" :key="e.id" :value="e.id">
-            {{ dateAffichee(e.date_debut) }} → {{ dateAffichee(e.date_fin) }}
-          </option>
-        </select>
-      </div>
       <div>
         <label class="mb-1 block text-xs text-text-muted">Du compte</label>
         <input

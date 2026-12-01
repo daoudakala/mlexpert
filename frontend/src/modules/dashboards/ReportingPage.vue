@@ -12,7 +12,7 @@ import { useRoute } from "vue-router";
 import { useAuth } from "@/core/auth/useAuth";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import { formaterMontant } from "@/core/ui/formatage";
-import { useExercices } from "@/modules/exercices/api";
+import { libelleExercice, useExerciceActif } from "@/core/exercice/useExerciceActif";
 import {
   exporterEtatsFinanciers,
   useBalanceAgee,
@@ -41,17 +41,7 @@ import type {
 const { contexteActif, aPermission } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
-const { data: exercices } = useExercices(entrepriseId);
-const exerciceId = ref<string | null>(null);
-
-// Sélectionne le dernier exercice connu par défaut, dès que la liste arrive
-// (chargement asynchrone : un simple mounted serait trop tôt).
-const exerciceInitialise = ref(false);
-watch(exercices, (liste) => {
-  if (exerciceInitialise.value || !liste || liste.length === 0) return;
-  exerciceId.value = liste[liste.length - 1].id;
-  exerciceInitialise.value = true;
-});
+const { exerciceId, exercice } = useExerciceActif();
 
 type Onglet =
   | "balance"
@@ -253,13 +243,11 @@ async function exporter(): Promise<void> {
     </div>
 
     <div class="flex items-center gap-3">
-      <label class="text-sm font-medium text-text">Exercice</label>
-      <select v-model="exerciceId" class="rounded-md border border-border px-3 py-2 text-sm text-text">
-        <option v-if="!exercices || exercices.length === 0" :value="null" disabled>Aucun exercice</option>
-        <option v-for="ex in exercices ?? []" :key="ex.id" :value="ex.id">
-          {{ ex.date_debut }} → {{ ex.date_fin }} ({{ ex.statut }})
-        </option>
-      </select>
+      <p class="text-sm text-text-muted">
+        Exercice actif :
+        <span class="font-medium text-text">{{ exercice ? libelleExercice(exercice) : "aucun" }}</span>
+        (modifiable en haut de l'écran)
+      </p>
       <button
         v-if="exerciceId"
         type="button"

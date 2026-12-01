@@ -162,6 +162,9 @@ class LigneEcritureBrute:
     libelle: str
     debit: str
     credit: str
+    # Numéro de la ligne dans le fichier (1 = première ligne, en-tête
+    # compris), pour des messages d'erreur localisés.
+    numero_ligne: int = 0
 
 
 def analyser_fichier_ecritures(contenu: bytes, nom_fichier: str) -> list[LigneEcritureBrute]:
@@ -192,7 +195,7 @@ def _ressemble_a_un_entete_ecriture(ligne: LigneEcritureBrute) -> bool:
     return d.startswith("date") or j in ("journal", "jnl", "code journal", "code")
 
 
-def _ligne_ecriture_depuis_valeurs(valeurs: list[str]) -> LigneEcritureBrute | None:
+def _ligne_ecriture_depuis_valeurs(valeurs: list[str], numero_ligne: int = 0) -> LigneEcritureBrute | None:
     if len(valeurs) < 7 or not any(valeurs):
         return None
     return LigneEcritureBrute(
@@ -205,6 +208,7 @@ def _ligne_ecriture_depuis_valeurs(valeurs: list[str]) -> LigneEcritureBrute | N
         libelle=valeurs[4],
         debit=valeurs[5],
         credit=valeurs[6],
+        numero_ligne=numero_ligne,
     )
 
 
@@ -221,9 +225,9 @@ def _analyser_csv_ecritures(contenu: bytes) -> list[LigneEcritureBrute]:
         dialecte.delimiter = ";" if texte.count(";") >= texte.count(",") else ","
 
     lignes: list[LigneEcritureBrute] = []
-    for ligne in csv.reader(io.StringIO(texte), dialect=dialecte):
+    for numero, ligne in enumerate(csv.reader(io.StringIO(texte), dialect=dialecte), start=1):
         valeurs = [c.strip() for c in ligne]
-        ligne_brute = _ligne_ecriture_depuis_valeurs(valeurs)
+        ligne_brute = _ligne_ecriture_depuis_valeurs(valeurs, numero)
         if ligne_brute is not None:
             lignes.append(ligne_brute)
     return lignes
@@ -233,9 +237,9 @@ def _analyser_xlsx_ecritures(contenu: bytes) -> list[LigneEcritureBrute]:
     classeur = openpyxl.load_workbook(io.BytesIO(contenu), read_only=True, data_only=True)
     feuille = classeur.worksheets[0]
     lignes: list[LigneEcritureBrute] = []
-    for ligne in feuille.iter_rows(values_only=True):
+    for numero, ligne in enumerate(feuille.iter_rows(values_only=True), start=1):
         valeurs = [_texte_cellule(c) for c in ligne]
-        ligne_brute = _ligne_ecriture_depuis_valeurs(valeurs)
+        ligne_brute = _ligne_ecriture_depuis_valeurs(valeurs, numero)
         if ligne_brute is not None:
             lignes.append(ligne_brute)
     return lignes

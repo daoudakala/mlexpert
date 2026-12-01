@@ -198,6 +198,14 @@ const sections = computed<Section[]>(() => [
       ),
       lien(
         {
+          libelle: "Acquisitions à confirmer",
+          to: { name: "immobilisations.a-confirmer" },
+          permission: "immobilisation.creer",
+        },
+        "immobilisations",
+      ),
+      lien(
+        {
           libelle: "Provisions",
           to: { name: "provisions.liste" },
           actifPour: ["provisions"],

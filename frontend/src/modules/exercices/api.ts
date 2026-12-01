@@ -2,7 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 import type { Ref } from "vue";
 
 import { apiClient } from "@/core/api/client";
-import type { Exercice, ExerciceCreation, Periode, PeriodeCreation } from "./types";
+import type {
+  ClotureDemande,
+  ClotureResultat,
+  Exercice,
+  ExerciceCreation,
+  Periode,
+  PeriodeCreation,
+} from "./types";
 
 /** Les exercices de l'entreprise — utilisé pour choisir l'exercice d'une
  * écriture (module comptabilite) et par le module exercices lui-même. */
@@ -49,12 +56,19 @@ export function useMutationsExercices(entrepriseId: Ref<string | null | undefine
   });
 
   const cloturer = useMutation({
-    mutationFn: async (id: string) => {
-      await apiClient.post(`/entreprises/${entrepriseId.value}/exercices/${id}/cloturer`);
+    mutationFn: async ({ id, options }: { id: string; options: ClotureDemande }) => {
+      const { data } = await apiClient.post<ClotureResultat>(
+        `/entreprises/${entrepriseId.value}/exercices/${id}/cloturer`,
+        options,
+      );
+      return data;
     },
     onSuccess: () => {
       invalider();
       invaliderDetail();
+      // Les écritures, journaux et états dépendent du statut de l'exercice
+      // et des à-nouveaux générés.
+      queryClient.invalidateQueries();
     },
   });
 

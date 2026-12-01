@@ -6,8 +6,15 @@ import { useAuth } from "@/core/auth/useAuth";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { messageErreur } from "@/core/api/erreurs";
-import { useJournaux, useListeEcritures, useMutationsEcritures, type FiltresEcritures } from "./api";
-import { useExercices } from "@/modules/exercices/api";
+import { libelleExercice, useExerciceActif } from "@/core/exercice/useExerciceActif";
+import {
+  exporterJournalEcritures,
+  useJournaux,
+  useListeEcritures,
+  useMutationsEcritures,
+  usePeriodesExercice,
+  type FiltresEcritures,
+} from "./api";
 import type { EcritureImportResultat, EcritureLecture } from "./types";
 
 const router = useRouter();
@@ -16,10 +23,57 @@ const { contexteActif, aPermission } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
 const { data: journaux } = useJournaux(entrepriseId);
-const { data: exercices } = useExercices(entrepriseId);
+// L'exercice affiché est toujours l'exercice actif de l'application (sélecteur
+// de l'en-tête) : plus de choix « Tous les exercices ».
+const { exerciceId, exercice } = useExerciceActif();
 
 const filtres = reactive<FiltresEcritures>({ journalId: null, exerciceId: null, statut: null });
-const { data: ecritures, isLoading } = useListeEcritures(entrepriseId, computed(() => filtres));
+watch(
+  exerciceId,
+  (id) => {
+    filtres.exerciceId = id;
+  },
+  { immediate: true },
+);
+const { data: ecrituresExercice, isLoading } = useListeEcritures(
+  entrepriseId,
+  computed(() => filtres),
+);
+
+// --- Mois de travail du journal choisi -----------------------------------------
+
+const journalSelectionne = computed(() => (journaux.value ?? []).find((j) => j.id === filtres.journalId) ?? null);
+const { data: periodes } = usePeriodesExercice(entrepriseId, exerciceId);
+const aDesMois = computed(() => (periodes.value ?? []).length > 0);
+const moisChoisiId = ref<string | null>(null);
+const moisChoisi = computed(() => (periodes.value ?? []).find((p) => p.id === moisChoisiId.value) ?? null);
+// Changer de journal ou d'exercice repart de la liste des mois.
+watch([() => filtres.journalId, exerciceId], () => {
+  moisChoisiId.value = null;
+});
+
+function nombreEcritures(debut: string, fin: string): number {
+  return (ecrituresExercice.value ?? []).filter((e) => e.date_ecriture >= debut && e.date_ecriture <= fin).length;
+}
+
+// Un journal choisi, des mois définis, aucun mois choisi : on affiche d'abord
+// la liste des mois ; les écritures apparaissent une fois le mois choisi.
+const afficherMois = computed(() => !!journalSelectionne.value && aDesMois.value && !moisChoisi.value);
+const ecritures = computed(() => {
+  const liste = ecrituresExercice.value ?? [];
+  const m = moisChoisi.value;
+  return m ? liste.filter((e) => e.date_ecriture >= m.date_debut && e.date_ecriture <= m.date_fin) : liste;
+});
+
+const peutSaisir = computed(
+  () => !!exercice.value && exercice.value.statut === "ouvert" && (!journalSelectionne.value || !aDesMois.value || !!moisChoisi.value),
+);
+const requeteNouvelle = computed(() => {
+  const q: Record<string, string> = {};
+  if (journalSelectionne.value) q.journal = journalSelectionne.value.code;
+  if (moisChoisi.value) q.mois = moisChoisi.value.id;
+  return q;
+});
 const { importer } = useMutationsEcritures(entrepriseId);
 
 // Le menu latéral filtre par journal via ?journal=<code> (ex. BQ, VT).
@@ -68,6 +122,28 @@ const colonnes: ColonneTable<EcritureLecture>[] = [
   { cle: "statut", libelle: "Statut" },
 ];
 
+// --- Export Excel (mêmes filtres que l'écran : journal, exercice, statut, mois) ---
+
+const exportEnCours = ref(false);
+const erreurExport = ref<string | null>(null);
+async function exporter(): Promise<void> {
+  exportEnCours.value = true;
+  erreurExport.value = null;
+  try {
+    await exporterJournalEcritures(entrepriseId, {
+      journalId: filtres.journalId,
+      exerciceId: filtres.exerciceId,
+      statut: filtres.statut,
+      dateDebut: moisChoisi.value?.date_debut ?? null,
+      dateFin: moisChoisi.value?.date_fin ?? null,
+    });
+  } catch (err) {
+    erreurExport.value = messageErreur(err);
+  } finally {
+    exportEnCours.value = false;
+  }
+}
+
 function ouvrir(ligne: EcritureLecture): void {
   router.push({ name: "comptabilite.ecriture", params: { id: ligne.id } });
 }
@@ -75,9 +151,18 @@ function ouvrir(ligne: EcritureLecture): void {
 
 <template>
   <div class="space-y-4">
+    <p v-if="erreurExport" class="text-sm text-danger">{{ erreurExport }}</p>
     <div class="flex items-center justify-between">
       <h1 class="text-lg font-semibold text-text">Écritures</h1>
       <div class="flex gap-2">
+        <button
+          type="button"
+          :disabled="exportEnCours"
+          class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted disabled:opacity-60"
+          @click="exporter"
+        >
+          {{ exportEnCours ? "Export…" : "Exporter (Excel)" }}
+        </button>
         <button
           v-if="aPermission('ecriture.creer')"
           type="button"
@@ -88,8 +173,11 @@ function ouvrir(ligne: EcritureLecture): void {
         </button>
         <router-link
           v-if="aPermission('ecriture.creer')"
-          :to="{ name: 'comptabilite.ecriture.nouvelle', query: codeJournalDemande ? { journal: codeJournalDemande } : {} }"
+          :to="{ name: 'comptabilite.ecriture.nouvelle', query: requeteNouvelle }"
           class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
+          :class="peutSaisir ? '' : 'pointer-events-none opacity-50'"
+          :aria-disabled="!peutSaisir"
+          :title="peutSaisir ? '' : 'Choisis un mois (exercice ouvert) avant de saisir une écriture.'"
         >
           Nouvelle écriture
         </router-link>
@@ -147,10 +235,11 @@ function ouvrir(ligne: EcritureLecture): void {
         <option :value="null">Tous les journaux</option>
         <option v-for="j in journaux" :key="j.id" :value="j.id">{{ j.code }} — {{ j.libelle }}</option>
       </select>
-      <select v-model="filtres.exerciceId" class="rounded-md border border-border px-3 py-2 text-sm text-text">
-        <option :value="null">Tous les exercices</option>
-        <option v-for="e in exercices" :key="e.id" :value="e.id">{{ e.date_debut }} → {{ e.date_fin }}</option>
-      </select>
+      <p class="self-center text-sm text-text-muted">
+        Exercice actif :
+        <span class="font-medium text-text">{{ exercice ? libelleExercice(exercice) : "aucun" }}</span>
+        <span v-if="exercice?.statut === 'cloture'"> (clôturé — lecture seule)</span>
+      </p>
       <select v-model="filtres.statut" class="rounded-md border border-border px-3 py-2 text-sm text-text">
         <option :value="null">Tous les statuts</option>
         <option value="brouillon">Brouillon</option>
@@ -158,7 +247,43 @@ function ouvrir(ligne: EcritureLecture): void {
       </select>
     </div>
 
+    <!-- Liste des mois de l'exercice : on choisit un mois avant de voir / passer des écritures -->
+    <div v-if="journalSelectionne && aDesMois" class="space-y-2">
+      <div class="flex items-center justify-between">
+        <p class="text-sm font-medium text-text">
+          {{ journalSelectionne.libelle }} — {{ moisChoisi ? moisChoisi.libelle ?? moisChoisi.date_debut : "choisis un mois" }}
+        </p>
+        <button
+          v-if="moisChoisi"
+          type="button"
+          class="text-sm text-primary hover:underline"
+          @click="moisChoisiId = null"
+        >
+          ← Tous les mois
+        </button>
+      </div>
+      <div v-if="!moisChoisi" class="grid gap-2 sm:grid-cols-3 lg:grid-cols-4">
+        <button
+          v-for="p in periodes"
+          :key="p.id"
+          type="button"
+          class="rounded-lg border border-border bg-surface p-3 text-left hover:bg-surface-muted"
+          @click="moisChoisiId = p.id"
+        >
+          <p class="text-sm font-medium text-text">{{ p.libelle ?? p.date_debut }}</p>
+          <p class="text-xs text-text-muted">
+            {{ nombreEcritures(p.date_debut, p.date_fin) }} écriture(s)
+            <span v-if="p.statut === 'cloturee'"> — clôturé</span>
+          </p>
+        </button>
+      </div>
+    </div>
+    <p v-else-if="journalSelectionne && !aDesMois && exercice" class="text-xs text-text-muted">
+      Aucun mois de travail défini pour cet exercice : crée-les depuis « Nouvelle écriture » ou la liste des exercices.
+    </p>
+
     <BaseDataTable
+      v-if="!afficherMois"
       :colonnes="colonnes"
       :lignes="ecritures ?? []"
       :chargement="isLoading"

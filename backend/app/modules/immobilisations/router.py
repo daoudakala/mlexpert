@@ -12,12 +12,13 @@ pas à partir d'un corps de requête libre (voir `schemas.py`).
 
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import ContexteEntreprise, exiger_permission
 from app.core.database import get_db
 from app.modules.comptabilite.schemas import EcritureLecture
+from app.modules.immobilisations.export import exporter_immobilisations
 from app.modules.immobilisations.schemas import (
     AcquisitionAConfirmer,
     CessionDemande,
@@ -85,6 +86,23 @@ def lister_immobilisations(
 ) -> list[ImmobilisationLecture]:
     service = ServiceImmobilisations(db, contexte.entreprise_id)
     return [ImmobilisationLecture.model_validate(i) for i in service.lister_immobilisations(statut=statut)]
+
+
+# Déclarée AVANT « /immobilisations/{immobilisation_id} » : sinon « export »
+# serait lu comme un identifiant.
+@router.get("/entreprises/{entreprise_id}/immobilisations/export")
+def exporter_les_immobilisations(
+    entreprise_id: uuid.UUID,
+    statut: str | None = None,
+    contexte: ContexteEntreprise = Depends(exiger_permission("immobilisation.consulter")),
+    db: Session = Depends(get_db),
+) -> Response:
+    contenu = exporter_immobilisations(db, contexte.entreprise_id, statut=statut)
+    return Response(
+        content=contenu,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="immobilisations.xlsx"'},
+    )
 
 
 @router.get(

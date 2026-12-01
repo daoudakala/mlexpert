@@ -6,7 +6,8 @@ import { useAuth } from "@/core/auth/useAuth";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import { formaterMontant } from "@/core/ui/formatage";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
-import { useAcquisitionsAConfirmer, useListeImmobilisations } from "./api";
+import { messageErreur } from "@/core/api/erreurs";
+import { exporterImmobilisations, useListeImmobilisations } from "./api";
 import type { Immobilisation } from "./types";
 
 const router = useRouter();
@@ -15,7 +16,6 @@ const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
 const statut = ref<string | null>(null);
 const { data: immobilisations, isLoading } = useListeImmobilisations(entrepriseId, statut);
-const { data: aConfirmer } = useAcquisitionsAConfirmer(entrepriseId);
 
 const colonnes: ColonneTable<Immobilisation>[] = [
   { cle: "libelle", libelle: "Libellé" },
@@ -24,6 +24,20 @@ const colonnes: ColonneTable<Immobilisation>[] = [
   { cle: "date_mise_en_service", libelle: "Mise en service" },
   { cle: "statut", libelle: "Statut" },
 ];
+
+const exportEnCours = ref(false);
+const erreurExport = ref<string | null>(null);
+async function exporter(): Promise<void> {
+  exportEnCours.value = true;
+  erreurExport.value = null;
+  try {
+    await exporterImmobilisations(entrepriseId, statut.value);
+  } catch (e) {
+    erreurExport.value = messageErreur(e);
+  } finally {
+    exportEnCours.value = false;
+  }
+}
 
 function ouvrir(ligne: Immobilisation): void {
   router.push({ name: "immobilisations.detail", params: { id: ligne.id } });
@@ -45,6 +59,15 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
   <div class="space-y-4">
     <div class="flex items-center justify-between">
       <h1 class="text-lg font-semibold text-text">Immobilisations</h1>
+      <div class="flex gap-2">
+        <button
+          type="button"
+          :disabled="exportEnCours"
+          class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted disabled:opacity-60"
+          @click="exporter"
+        >
+          {{ exportEnCours ? "Export…" : "Exporter (Excel)" }}
+        </button>
       <router-link
         v-if="aPermission('immobilisation.creer')"
         :to="{ name: 'immobilisations.nouvelle' }"
@@ -52,16 +75,9 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
       >
         Nouvelle immobilisation
       </router-link>
+      </div>
     </div>
-
-    <router-link
-      v-if="aConfirmer && aConfirmer.length > 0 && aPermission('immobilisation.creer')"
-      :to="{ name: 'immobilisations.a-confirmer' }"
-      class="block rounded-lg border border-warning bg-warning-bg px-4 py-3 text-sm text-text"
-    >
-      {{ aConfirmer.length }} acquisition(s) saisie(s) en comptabilité (comptes 21 à 27) attendent d'être
-      reprises en immobilisation — <span class="font-medium text-primary">les confirmer</span>.
-    </router-link>
+    <p v-if="erreurExport" class="text-sm text-danger">{{ erreurExport }}</p>
 
     <select v-model="statut" class="rounded-md border border-border px-3 py-2 text-sm text-text">
       <option :value="null">Tous les statuts</option>

@@ -19,12 +19,13 @@ const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
 const actifsSeulement = ref(false);
 const { data: journaux, isLoading } = useJournaux(entrepriseId, actifsSeulement);
-const { creer, desactiver } = useMutationsJournaux(entrepriseId);
+const { creer, desactiver, reactiver, supprimer } = useMutationsJournaux(entrepriseId);
 
 const colonnes: ColonneTable<Journal>[] = [
   { cle: "code", libelle: "Code" },
   { cle: "libelle", libelle: "Libellé" },
   { cle: "type_journal", libelle: "Type" },
+  { cle: "compte_tresorerie_numero", libelle: "Compte de trésorerie" },
   { cle: "actif", libelle: "Statut" },
 ];
 
@@ -62,11 +63,47 @@ function demanderDesactivation(journal: Journal): void {
   confirmationOuverte.value = true;
 }
 
+const erreurAction = ref<string | null>(null);
+
 async function confirmerDesactivation(): Promise<void> {
   if (!journalADesactiver.value) return;
-  await desactiver.mutateAsync(journalADesactiver.value.id);
+  erreurAction.value = null;
+  try {
+    await desactiver.mutateAsync(journalADesactiver.value.id);
+  } catch (e) {
+    erreurAction.value = messageErreur(e);
+  }
   journalADesactiver.value = null;
 }
+
+async function reactiverJournal(journal: Journal): Promise<void> {
+  erreurAction.value = null;
+  try {
+    await reactiver.mutateAsync(journal.id);
+  } catch (e) {
+    erreurAction.value = messageErreur(e);
+  }
+}
+
+const journalASupprimer = ref<Journal | null>(null);
+const confirmationSuppression = ref(false);
+function demanderSuppression(journal: Journal): void {
+  journalASupprimer.value = journal;
+  confirmationSuppression.value = true;
+}
+
+async function confirmerSuppression(): Promise<void> {
+  if (!journalASupprimer.value) return;
+  erreurAction.value = null;
+  try {
+    await supprimer.mutateAsync(journalASupprimer.value.id);
+  } catch (e) {
+    erreurAction.value = messageErreur(e);
+  }
+  journalASupprimer.value = null;
+}
+
+const creeUnCompte = computed(() => formulaire.type_journal === "banque" || formulaire.type_journal === "caisse");
 </script>
 
 <template>
@@ -109,6 +146,10 @@ async function confirmerDesactivation(): Promise<void> {
           </select>
         </div>
       </div>
+      <p v-if="creeUnCompte" class="text-xs text-text-muted">
+        Un compte de trésorerie sera créé automatiquement dans le plan comptable
+        ({{ formulaire.type_journal === "banque" ? "5211xx" : "5711xx" }}) et lié à ce journal.
+      </p>
       <p v-if="erreur" class="text-sm text-danger">{{ erreur }}</p>
       <div class="flex justify-end gap-2">
         <button type="button" class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted" @click="formulaireOuvert = false">
@@ -120,7 +161,10 @@ async function confirmerDesactivation(): Promise<void> {
       </div>
     </form>
 
+    <p v-if="erreurAction" class="text-sm text-danger">{{ erreurAction }}</p>
+
     <BaseDataTable :colonnes="colonnes" :lignes="journaux ?? []" :chargement="isLoading" message-vide="Aucun journal.">
+      <template #cell-compte_tresorerie_numero="{ valeur }">{{ valeur ?? "—" }}</template>
       <template #cell-actif="{ ligne }">
         <div class="flex items-center gap-2">
           <StatutBadge :libelle="ligne.actif ? 'Actif' : 'Désactivé'" :tonalite="ligne.actif ? 'succes' : 'neutre'" />
@@ -131,6 +175,22 @@ async function confirmerDesactivation(): Promise<void> {
             @click="demanderDesactivation(ligne)"
           >
             Désactiver
+          </button>
+          <button
+            v-if="!ligne.actif && aPermission('journal.archiver')"
+            type="button"
+            class="text-xs text-primary hover:underline"
+            @click="reactiverJournal(ligne)"
+          >
+            Réactiver
+          </button>
+          <button
+            v-if="!ligne.est_defaut && aPermission('journal.archiver')"
+            type="button"
+            class="text-xs text-danger hover:underline"
+            @click="demanderSuppression(ligne)"
+          >
+            Supprimer
           </button>
         </div>
       </template>
@@ -143,6 +203,15 @@ async function confirmerDesactivation(): Promise<void> {
       libelle-confirmer="Désactiver"
       dangereux
       @confirmer="confirmerDesactivation"
+    />
+
+    <ConfirmDialog
+      v-model:ouvert="confirmationSuppression"
+      titre="Supprimer ce journal ?"
+      :message="`Le journal ${journalASupprimer?.code} sera supprimé définitivement (refusé s'il contient des écritures). Les journaux par défaut ne sont pas supprimables.`"
+      libelle-confirmer="Supprimer"
+      dangereux
+      @confirmer="confirmerSuppression"
     />
   </div>
 </template>

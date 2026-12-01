@@ -31,6 +31,9 @@ export interface Journal {
   libelle: string;
   type_journal: TypeJournal;
   actif: boolean;
+  est_defaut: boolean;
+  compte_tresorerie_id: string | null;
+  compte_tresorerie_numero: string | null;
   cree_le: string;
 }
 
@@ -142,6 +145,9 @@ export interface EcritureLecture {
 
 export interface EcritureAvecLignes extends EcritureLecture {
   lignes: LigneEcritureLecture[];
+  // Renseignés à la lecture d'une écriture validée (journal d'activité).
+  validee_par?: string | null;
+  validee_le?: string | null;
 }
 
 // --- Modèles d'écriture (saisie par modèle) ---------------------------------

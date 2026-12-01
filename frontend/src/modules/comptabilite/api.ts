@@ -2,6 +2,7 @@ import { computed, type Ref } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 
 import { apiClient } from "@/core/api/client";
+import { telechargerFichier } from "@/core/api/telechargement";
 import type {
   AppliquerModeleDonnees,
   Compte,
@@ -267,7 +268,10 @@ export function useMutationsJournaux(entrepriseId: Ref<string | null | undefined
       const { data } = await apiClient.post<Journal>(`${racineCompta(entrepriseId)}/journaux`, donnees);
       return data;
     },
-    onSuccess: invalider,
+    onSuccess: () => {
+      invalider();
+      queryClient.invalidateQueries({ queryKey: ["comptes-entreprise"] });
+    },
   });
 
   const desactiver = useMutation({
@@ -277,7 +281,27 @@ export function useMutationsJournaux(entrepriseId: Ref<string | null | undefined
     onSuccess: invalider,
   });
 
-  return { creer, desactiver };
+  const reactiver = useMutation({
+    mutationFn: async (id: string) => {
+      await apiClient.post(`${racineCompta(entrepriseId)}/journaux/${id}/reactiver`);
+    },
+    onSuccess: invalider,
+  });
+
+  // Journaux créés par l'utilisateur uniquement, et vides (le backend refuse
+  // sinon, avec la raison). Supprime aussi le compte de trésorerie lié si
+  // possible : on rafraîchit donc aussi le plan comptable.
+  const supprimer = useMutation({
+    mutationFn: async (id: string) => {
+      await apiClient.post(`${racineCompta(entrepriseId)}/journaux/${id}/supprimer`);
+    },
+    onSuccess: () => {
+      invalider();
+      queryClient.invalidateQueries({ queryKey: ["comptes-entreprise"] });
+    },
+  });
+
+  return { creer, desactiver, reactiver, supprimer };
 }
 
 // --- Modèles d'écriture (saisie par modèle) ---------------------------------
@@ -697,13 +721,65 @@ export function useMutationsLettrage(entrepriseId: Ref<string | null | undefined
   });
 
   const delettrer = useMutation({
-    mutationFn: async (codeLettrage: string) => {
+    // Une lettre n'est unique que par compte : on envoie aussi le compte.
+    mutationFn: async ({ codeLettrage, compteId }: { codeLettrage: string; compteId: string }) => {
       await apiClient.post(`${racineCompta(entrepriseId)}/lettrages/annuler`, {
         code_lettrage: codeLettrage,
+        compte_id: compteId,
       });
     },
     onSuccess: invalider,
   });
 
-  return { lettrer, delettrer };
+  // Lettrage automatique prudent : paires débit/crédit de même montant,
+  // de journaux différents.
+  const lettrerAutomatiquement = useMutation({
+    mutationFn: async ({ compteId, tiersId }: { compteId: string; tiersId: string | null }) => {
+      const { data } = await apiClient.post<{ lettrages_crees: number; codes: string[] }>(
+        `${racineCompta(entrepriseId)}/comptes/${compteId}/lettrage-automatique`,
+        { tiers_id: tiersId },
+      );
+      return data;
+    },
+    onSuccess: invalider,
+  });
+
+  return { lettrer, delettrer, lettrerAutomatiquement };
+}
+
+// --- Exports Excel -------------------------------------------------------------
+
+export interface FiltresExportEcritures {
+  journalId?: string | null;
+  exerciceId?: string | null;
+  dateDebut?: string | null;
+  dateFin?: string | null;
+  statut?: string | null;
+}
+
+export function exporterJournalEcritures(
+  entrepriseId: Ref<string | null | undefined>,
+  f: FiltresExportEcritures,
+): Promise<void> {
+  return telechargerFichier(
+    `${racineCompta(entrepriseId)}/export/journal-ecritures`,
+    { journal_id: f.journalId, exercice_id: f.exerciceId, date_debut: f.dateDebut, date_fin: f.dateFin, statut: f.statut },
+    "journal_ecritures.xlsx",
+  );
+}
+
+export function exporterPlanComptable(entrepriseId: Ref<string | null | undefined>): Promise<void> {
+  return telechargerFichier(`${racineCompta(entrepriseId)}/export/plan-comptable`, {}, "plan_comptable.xlsx");
+}
+
+export function exporterLettrage(
+  entrepriseId: Ref<string | null | undefined>,
+  compteId: string,
+  tiersId: string | null,
+): Promise<void> {
+  return telechargerFichier(
+    `${racineCompta(entrepriseId)}/comptes/${compteId}/lettrage/export`,
+    { tiers_id: tiersId },
+    "lettrage.xlsx",
+  );
 }

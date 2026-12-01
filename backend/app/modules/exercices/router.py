@@ -8,12 +8,15 @@ représentent.
 
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Body, Depends, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import ContexteEntreprise, exiger_permission
 from app.core.database import get_db
+from app.modules.comptabilite.service import ServiceComptabilite
 from app.modules.exercices.schemas import (
+    ClotureDemande,
+    ClotureResultat,
     ExerciceCreation,
     ExerciceLecture,
     PeriodeCreation,
@@ -63,15 +66,34 @@ def lire_exercice(
     return ExerciceLecture.model_validate(service.obtenir_exercice(exercice_id))
 
 
-@router.post("/{exercice_id}/cloturer", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/{exercice_id}/cloturer", response_model=ClotureResultat)
 def cloturer_exercice(
     exercice_id: uuid.UUID,
+    donnees: ClotureDemande = Body(default_factory=ClotureDemande),
     contexte: ContexteEntreprise = Depends(exiger_permission("exercice.valider")),
     db: Session = Depends(get_db),
-) -> None:
-    service = ServiceExercices(db, contexte.entreprise_id)
-    service.cloturer_exercice(exercice_id, auteur_id=contexte.utilisateur_id)
+) -> ClotureResultat:
+    """Clôture : contrôles d'équilibre, exercice en lecture seule, création
+    de l'exercice suivant et génération des à-nouveaux (voir
+    `ServiceComptabilite.cloturer_exercice`)."""
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    resultat = service.cloturer_exercice(
+        exercice_id,
+        auteur_id=contexte.utilisateur_id,
+        creer_exercice_suivant=donnees.creer_exercice_suivant,
+        generer_a_nouveaux=donnees.generer_a_nouveaux,
+    )
     db.commit()
+    return ClotureResultat(
+        exercice=ExerciceLecture.model_validate(resultat.exercice),
+        exercice_suivant=(
+            ExerciceLecture.model_validate(resultat.exercice_suivant)
+            if resultat.exercice_suivant is not None
+            else None
+        ),
+        a_nouveaux_generes=resultat.a_nouveaux_generes,
+        avertissement=resultat.avertissement,
+    )
 
 
 @router.post("/{exercice_id}/reouvrir", status_code=status.HTTP_204_NO_CONTENT)

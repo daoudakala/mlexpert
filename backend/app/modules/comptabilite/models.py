@@ -186,6 +186,17 @@ class Journal(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     libelle: Mapped[str] = mapped_column(String(150), nullable=False)
     type_journal: Mapped[str] = mapped_column(String(30), nullable=False)
     actif: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Journal fourni par défaut (ou généré par le système, comme le report à
+    # nouveau) : désactivable mais jamais supprimable. Les journaux créés par
+    # l'utilisateur (banques, caisses…) peuvent être supprimés s'ils sont vides.
+    est_defaut: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Compte de trésorerie (5211xx banque / 5711xx caisse) créé avec un journal
+    # de banque ou de caisse ajouté par l'utilisateur.
+    compte_tresorerie_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("comptes.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class StatutEcriture(StrEnum):

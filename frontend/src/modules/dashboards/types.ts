@@ -244,6 +244,12 @@ export interface BalanceDetaillee {
   totaux_bilan: TotauxBalance;
   totaux_gestion: TotauxBalance;
   totaux_balance: TotauxBalance;
+  totaux_charges: TotauxBalance;
+  totaux_produits: TotauxBalance;
+  totaux_classe_8: TotauxBalance;
+  resultat: TotauxBalance;
+  nature_resultat: "perte" | "benefice" | "nul";
+  montant_resultat: string;
   equilibree: boolean;
 }
 

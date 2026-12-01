@@ -19,7 +19,7 @@ la désactivation, `valider` pour la validation d'une écriture et
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Body, Depends, File, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -29,6 +29,7 @@ from app.api.deps import (
     get_utilisateur_courant,
 )
 from app.core.database import get_db
+from app.modules.comptabilite import exports
 from app.modules.comptabilite.schemas import (
     ANouveauxDemande,
     AppliquerModeleDonnees,
@@ -52,6 +53,8 @@ from app.modules.comptabilite.schemas import (
     GenerationEcheancesResultat,
     JournalCreation,
     JournalLecture,
+    LettrageAutomatiqueDemande,
+    LettrageAutomatiqueReponse,
     LettrageDemande,
     LettrageReponse,
     LigneLettrageLecture,
@@ -263,6 +266,12 @@ def supprimer_extension_compte(
 # --- Journaux ------------------------------------------------------------------
 
 
+def _journal_lecture(service: ServiceComptabilite, journal: object) -> JournalLecture:
+    lecture = JournalLecture.model_validate(journal)
+    lecture.compte_tresorerie_numero = service.numero_compte(lecture.compte_tresorerie_id)
+    return lecture
+
+
 @router.post(
     "/entreprises/{entreprise_id}/journaux",
     response_model=JournalLecture,
@@ -282,7 +291,7 @@ def creer_journal(
         type_journal=donnees.type_journal,
     )
     db.commit()
-    return JournalLecture.model_validate(journal)
+    return _journal_lecture(service, journal)
 
 
 @router.get(
@@ -296,10 +305,7 @@ def lister_journaux(
     db: Session = Depends(get_db),
 ) -> list[JournalLecture]:
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    return [
-        JournalLecture.model_validate(j)
-        for j in service.lister_journaux(actifs_seulement=actifs_seulement)
-    ]
+    return [_journal_lecture(service, j) for j in service.lister_journaux(actifs_seulement=actifs_seulement)]
 
 
 @router.get(
@@ -313,7 +319,7 @@ def lire_journal(
     db: Session = Depends(get_db),
 ) -> JournalLecture:
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    return JournalLecture.model_validate(service.obtenir_journal(journal_id))
+    return _journal_lecture(service, service.obtenir_journal(journal_id))
 
 
 @router.get(
@@ -348,6 +354,37 @@ def desactiver_journal(
 ) -> None:
     service = ServiceComptabilite(db, contexte.entreprise_id)
     service.desactiver_journal(journal_id, auteur_id=contexte.utilisateur_id)
+    db.commit()
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/journaux/{journal_id}/reactiver",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def reactiver_journal(
+    entreprise_id: uuid.UUID,
+    journal_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("journal.archiver")),
+    db: Session = Depends(get_db),
+) -> None:
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    service.reactiver_journal(journal_id, auteur_id=contexte.utilisateur_id)
+    db.commit()
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/journaux/{journal_id}/supprimer",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def supprimer_journal(
+    entreprise_id: uuid.UUID,
+    journal_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("journal.archiver")),
+    db: Session = Depends(get_db),
+) -> None:
+    """Suppression d'un journal créé par l'utilisateur, sans écriture."""
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    service.supprimer_journal(journal_id, auteur_id=contexte.utilisateur_id)
     db.commit()
 
 
@@ -742,8 +779,27 @@ def lire_ecriture(
     service = ServiceComptabilite(db, contexte.entreprise_id)
     ecriture = service.obtenir_ecriture(ecriture_id)
     lignes = service.lister_lignes(ecriture_id)
+    validee_par: str | None = None
+    validee_le = None
+    if ecriture.statut == "validee":
+        validation = service.journal_activite.derniere_action_par_objets(
+            "Ecriture", "valider", [ecriture_id]
+        ).get(ecriture_id)
+        if validation is not None:
+            validee_le = validation.survenu_le
+            if validation.utilisateur_nom:
+                validee_par = f"{validation.utilisateur_prenom} {validation.utilisateur_nom}".strip()
+            elif validation.utilisateur_id is None:
+                validee_par = "Système"
+            else:
+                validee_par = "Compte supprimé"
     return EcritureAvecLignes.model_validate(
-        {**EcritureLecture.model_validate(ecriture).model_dump(), "lignes": lignes}
+        {
+            **EcritureLecture.model_validate(ecriture).model_dump(),
+            "lignes": lignes,
+            "validee_par": validee_par,
+            "validee_le": validee_le,
+        }
     )
 
 
@@ -944,6 +1000,84 @@ def annuler_lettrage(
     db: Session = Depends(get_db),
 ) -> None:
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    service.delettrer(donnees.code_lettrage, auteur_id=contexte.utilisateur_id)
+    service.delettrer(
+        donnees.code_lettrage, auteur_id=contexte.utilisateur_id, compte_id=donnees.compte_id
+    )
     db.commit()
-    #Nouvelle modification
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/comptes/{compte_id}/lettrage-automatique",
+    response_model=LettrageAutomatiqueReponse,
+)
+def lettrage_automatique(
+    entreprise_id: uuid.UUID,
+    compte_id: uuid.UUID,
+    donnees: LettrageAutomatiqueDemande,
+    contexte: ContexteEntreprise = Depends(exiger_permission("lettrage.creer")),
+    db: Session = Depends(get_db),
+) -> LettrageAutomatiqueReponse:
+    """Rapproche automatiquement les paires débit/crédit de même montant
+    issues de journaux différents (voir `lettrage_automatique`)."""
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    codes = service.lettrage_automatique(
+        compte_id, auteur_id=contexte.utilisateur_id, tiers_id=donnees.tiers_id
+    )
+    db.commit()
+    return LettrageAutomatiqueReponse(lettrages_crees=len(codes), codes=codes)
+
+
+# --- Exports Excel ------------------------------------------------------------
+
+_TYPE_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _reponse_xlsx(contenu: bytes, nom_fichier: str) -> Response:
+    return Response(
+        content=contenu,
+        media_type=_TYPE_XLSX,
+        headers={"Content-Disposition": f'attachment; filename="{nom_fichier}"'},
+    )
+
+
+@router.get("/entreprises/{entreprise_id}/export/journal-ecritures")
+def exporter_journal_ecritures(
+    entreprise_id: uuid.UUID,
+    journal_id: uuid.UUID | None = None,
+    exercice_id: uuid.UUID | None = None,
+    date_debut: date | None = None,
+    date_fin: date | None = None,
+    statut: str | None = None,
+    contexte: ContexteEntreprise = Depends(exiger_permission("ecriture.consulter")),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Export Excel des écritures (une ligne par ligne d'écriture), avec les
+    mêmes filtres que l'écran : journal, exercice, période, statut."""
+    contenu = exports.exporter_journal_ecritures(
+        db, contexte.entreprise_id, journal_id=journal_id, exercice_id=exercice_id,
+        date_debut=date_debut, date_fin=date_fin, statut=statut,
+    )
+    return _reponse_xlsx(contenu, "journal_ecritures.xlsx")
+
+
+@router.get("/entreprises/{entreprise_id}/export/plan-comptable")
+def exporter_plan_comptable(
+    entreprise_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte.consulter")),
+    db: Session = Depends(get_db),
+) -> Response:
+    return _reponse_xlsx(exports.exporter_plan_comptable(db, contexte.entreprise_id), "plan_comptable.xlsx")
+
+
+@router.get("/entreprises/{entreprise_id}/comptes/{compte_id}/lettrage/export")
+def exporter_lettrages(
+    entreprise_id: uuid.UUID,
+    compte_id: uuid.UUID,
+    tiers_id: uuid.UUID | None = None,
+    contexte: ContexteEntreprise = Depends(exiger_permission("ecriture.consulter")),
+    db: Session = Depends(get_db),
+) -> Response:
+    contenu = exports.exporter_lettrages(
+        db, contexte.entreprise_id, compte_id=compte_id, tiers_id=tiers_id
+    )
+    return _reponse_xlsx(contenu, "lettrage.xlsx")

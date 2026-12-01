@@ -9,6 +9,7 @@ import { computed, type Ref } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 
 import { apiClient } from "@/core/api/client";
+import { telechargerFichier } from "@/core/api/telechargement";
 import type { EcritureLecture } from "@/modules/comptabilite/types";
 import type {
   AcquisitionAConfirmer,
@@ -204,4 +205,11 @@ export function useMutationsAcquisitions(entrepriseId: Ref<string | null | undef
   });
 
   return { confirmer, ignorer };
+}
+
+export function exporterImmobilisations(
+  entrepriseId: Ref<string | null | undefined>,
+  statut: string | null,
+): Promise<void> {
+  return telechargerFichier(`${racine(entrepriseId)}/immobilisations/export`, { statut }, "immobilisations.xlsx");
 }

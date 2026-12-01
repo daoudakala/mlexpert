@@ -2,7 +2,8 @@
 /**
  * Balance générale à colonnes : pour chaque compte, les à-nouveaux, les
  * mouvements et le solde à la date choisie, puis les totaux des comptes de
- * bilan, des comptes de gestion et de la balance. Filtres : exercice,
+ * bilan, des charges (6), des produits (7), le résultat (perte au débit,
+ * bénéfice au crédit) et la balance. Filtres : exercice,
  * période, classe de comptes ; export Excel avec les mêmes filtres.
  * Écritures validées uniquement.
  */
@@ -11,29 +12,24 @@ import { computed, ref, watch } from "vue";
 import { messageErreur } from "@/core/api/erreurs";
 import { useAuth } from "@/core/auth/useAuth";
 import { formaterMontant } from "@/core/ui/formatage";
-import { useExercices } from "@/modules/exercices/api";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { exporterBalanceDetaillee, useBalanceDetaillee } from "./api";
 import type { TotauxBalance } from "./types";
 
 const { contexteActif } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
-const { data: exercices } = useExercices(entrepriseId);
-const exerciceId = ref<string | null>(null);
-watch(exercices, (liste) => {
-  if (exerciceId.value || !liste || liste.length === 0) return;
-  exerciceId.value = liste[liste.length - 1].id;
-});
+const { exerciceId } = useExerciceActif();
 
 const dateDebut = ref<string | null>(null);
 const dateFin = ref<string | null>(null);
 const classe = ref<string | null>(null);
 
 // Changer d'exercice remet la période à l'exercice entier.
-function surChangementExercice(): void {
+watch(exerciceId, () => {
   dateDebut.value = null;
   dateFin.value = null;
-}
+});
 
 function reinitialiser(): void {
   dateDebut.value = null;
@@ -70,20 +66,34 @@ function dateAffichee(iso: string): string {
   return `${j}/${m}/${a}`;
 }
 
-function libelleExercice(debut: string, fin: string): string {
-  return `${dateAffichee(debut)} → ${dateAffichee(fin)}`;
-}
+type LigneTotaux = { libelle: string; valeurs: TotauxBalance; avecSolde: boolean; accent?: boolean };
 
-const totaux = computed<{ libelle: string; valeurs: TotauxBalance; avecSolde: boolean }[]>(() => {
-  if (!balance.value) return [];
-  return [
-    { libelle: "Totaux comptes de bilan", valeurs: balance.value.totaux_bilan, avecSolde: true },
-    { libelle: "Totaux comptes de gestion", valeurs: balance.value.totaux_gestion, avecSolde: true },
-    // Comme dans le modèle : la ligne de la balance ne reprend que les
-    // à-nouveaux et les mouvements (les soldes sont déjà dans les 2 lignes
-    // ci-dessus).
-    { libelle: "Totaux de la balance", valeurs: balance.value.totaux_balance, avecSolde: false },
+const NATURE: Record<string, string> = {
+  perte: "PERTE (au débit)",
+  benefice: "BÉNÉFICE (au crédit)",
+  nul: "Résultat nul",
+};
+
+// Total gestion : charges (classe 6), produits (classe 7), puis leur
+// différence = résultat — perte au débit si charges > produits, bénéfice
+// au crédit sinon. La classe 8 n'entre pas dans ce résultat (ligne à part).
+const totaux = computed<LigneTotaux[]>(() => {
+  const b = balance.value;
+  if (!b) return [];
+  const lignes: LigneTotaux[] = [
+    { libelle: "Totaux comptes de bilan", valeurs: b.totaux_bilan, avecSolde: true },
+    { libelle: "Total des charges (classe 6)", valeurs: b.totaux_charges, avecSolde: true },
+    { libelle: "Total des produits (classe 7)", valeurs: b.totaux_produits, avecSolde: true },
+    { libelle: `Résultat — ${NATURE[b.nature_resultat]}`, valeurs: b.resultat, avecSolde: true, accent: true },
   ];
+  const c8 = b.totaux_classe_8;
+  if ([c8.a_nouveau_debit, c8.a_nouveau_credit, c8.mouvement_debit, c8.mouvement_credit, c8.solde_debit, c8.solde_credit].some((v) => Number(v) !== 0)) {
+    lignes.push({ libelle: "Autres charges et produits (classe 8, hors résultat)", valeurs: c8, avecSolde: true });
+  }
+  // Comme dans le modèle : la ligne de la balance ne reprend que les
+  // à-nouveaux et les mouvements.
+  lignes.push({ libelle: "Totaux de la balance", valeurs: b.totaux_balance, avecSolde: false });
+  return lignes;
 });
 
 const exportEnCours = ref(false);
@@ -131,18 +141,6 @@ async function exporter(): Promise<void> {
 
     <!-- Filtres -->
     <div class="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-surface p-4">
-      <div>
-        <label class="mb-1 block text-xs text-text-muted">Exercice</label>
-        <select
-          v-model="exerciceId"
-          class="rounded-md border border-border px-3 py-1.5 text-sm text-text"
-          @change="surChangementExercice"
-        >
-          <option v-for="e in exercices" :key="e.id" :value="e.id">
-            {{ libelleExercice(e.date_debut, e.date_fin) }}
-          </option>
-        </select>
-      </div>
       <div>
         <label class="mb-1 block text-xs text-text-muted">Du</label>
         <input v-model="dateDebut" type="date" class="rounded-md border border-border px-3 py-1.5 text-sm text-text" />
@@ -224,7 +222,7 @@ async function exporter(): Promise<void> {
             </tr>
           </tbody>
           <tfoot class="bg-surface-muted font-semibold text-text">
-            <tr v-for="t in totaux" :key="t.libelle" class="border-t border-border">
+            <tr v-for="t in totaux" :key="t.libelle" class="border-t border-border" :class="t.accent ? 'bg-surface text-primary' : ''">
               <td class="px-3 py-2" />
               <td class="px-3 py-2">{{ t.libelle }}</td>
               <td class="border-l border-border px-3 py-2 text-right tabular-nums">{{ montant(t.valeurs.a_nouveau_debit) }}</td>

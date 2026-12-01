@@ -265,6 +265,12 @@ class BalanceDetailleeLecture(BaseModel):
     totaux_bilan: TotauxBalanceLecture
     totaux_gestion: TotauxBalanceLecture
     totaux_balance: TotauxBalanceLecture
+    totaux_charges: TotauxBalanceLecture
+    totaux_produits: TotauxBalanceLecture
+    totaux_classe_8: TotauxBalanceLecture
+    resultat: TotauxBalanceLecture
+    nature_resultat: str
+    montant_resultat: Decimal
     equilibree: bool
 
 

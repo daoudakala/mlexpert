@@ -11,18 +11,13 @@ import { computed, ref, watch } from "vue";
 import { messageErreur } from "@/core/api/erreurs";
 import { useAuth } from "@/core/auth/useAuth";
 import { formaterMontant } from "@/core/ui/formatage";
-import { useExercices } from "@/modules/exercices/api";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { exporterBalanceAuxiliaire, useBalanceAuxiliaire, type RoleBalanceAuxiliaire } from "./api";
 
 const { contexteActif } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
-const { data: exercices } = useExercices(entrepriseId);
-const exerciceId = ref<string | null>(null);
-watch(exercices, (liste) => {
-  if (exerciceId.value || !liste || liste.length === 0) return;
-  exerciceId.value = liste[liste.length - 1].id;
-});
+const { exerciceId } = useExerciceActif();
 
 const dateDebut = ref<string | null>(null);
 const dateFin = ref<string | null>(null);
@@ -37,10 +32,10 @@ watch(rechercheSaisie, (valeur) => {
   minuteur = setTimeout(() => (recherche.value = valeur), 300);
 });
 
-function surChangementExercice(): void {
+watch(exerciceId, () => {
   dateDebut.value = null;
   dateFin.value = null;
-}
+});
 
 function reinitialiser(): void {
   dateDebut.value = null;
@@ -66,10 +61,6 @@ function montant(valeur: string): string {
 function dateAffichee(iso: string): string {
   const [a, m, j] = iso.split("-");
   return `${j}/${m}/${a}`;
-}
-
-function libelleExercice(debut: string, fin: string): string {
-  return `${dateAffichee(debut)} → ${dateAffichee(fin)}`;
 }
 
 const exportEnCours = ref(false);
@@ -117,18 +108,6 @@ async function exporter(): Promise<void> {
     </div>
 
     <div class="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-surface p-4">
-      <div>
-        <label class="mb-1 block text-xs text-text-muted">Exercice</label>
-        <select
-          v-model="exerciceId"
-          class="rounded-md border border-border px-3 py-1.5 text-sm text-text"
-          @change="surChangementExercice"
-        >
-          <option v-for="e in exercices" :key="e.id" :value="e.id">
-            {{ libelleExercice(e.date_debut, e.date_fin) }}
-          </option>
-        </select>
-      </div>
       <div>
         <label class="mb-1 block text-xs text-text-muted">Du</label>
         <input v-model="dateDebut" type="date" class="rounded-md border border-border px-3 py-1.5 text-sm text-text" />

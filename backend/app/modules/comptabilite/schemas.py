@@ -87,6 +87,9 @@ class JournalLecture(BaseModel):
     libelle: str
     type_journal: str
     actif: bool
+    est_defaut: bool = False
+    compte_tresorerie_id: uuid.UUID | None = None
+    compte_tresorerie_numero: str | None = None
     cree_le: datetime
 
 
@@ -275,6 +278,7 @@ class LigneLettrageLecture(BaseModel):
     credit: Decimal
     tiers_id: uuid.UUID | None
     code_lettrage: str | None
+    code_journal: str | None = None
 
 
 class LettrageDemande(BaseModel):
@@ -287,6 +291,17 @@ class LettrageReponse(BaseModel):
 
 class DelettrageDemande(BaseModel):
     code_lettrage: str = Field(min_length=1, max_length=20)
+    # Une lettre n'est unique que par compte : à préciser pour annuler.
+    compte_id: uuid.UUID | None = None
+
+
+class LettrageAutomatiqueDemande(BaseModel):
+    tiers_id: uuid.UUID | None = None
+
+
+class LettrageAutomatiqueReponse(BaseModel):
+    lettrages_crees: int
+    codes: list[str]
 
 
 class EcritureCreation(BaseModel):
@@ -363,6 +378,11 @@ class EcritureLecture(BaseModel):
 
 class EcritureAvecLignes(EcritureLecture):
     lignes: list[LigneEcritureLecture] = []
+    # Renseignés seulement par la lecture d'une écriture validée (tirés du
+    # journal d'activité) ; nuls sinon, ou pour une validation antérieure à
+    # la mise en place du journal.
+    validee_par: str | None = None
+    validee_le: datetime | None = None
 
 
 class EcritureImportIgnoree(BaseModel):

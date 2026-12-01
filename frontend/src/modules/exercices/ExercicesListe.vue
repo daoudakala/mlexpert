@@ -10,8 +10,8 @@ import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import BaseFormulaire from "@/core/ui/BaseFormulaire.vue";
-import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { useMutationGenererANouveaux } from "@/modules/comptabilite/api";
 import { useExercices, useMutationsExercices } from "./api";
 import type { Exercice } from "./types";
@@ -23,6 +23,7 @@ const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 const { data: exercices, isLoading } = useExercices(entrepriseId);
 const { creer, cloturer, reouvrir } = useMutationsExercices(entrepriseId);
 const genererANouveaux = useMutationGenererANouveaux(entrepriseId);
+const { definir: definirExerciceActif } = useExerciceActif();
 const erreurANouveaux = ref<string | null>(null);
 
 async function genererANouveauxPour(e: Exercice): Promise<void> {
@@ -47,7 +48,9 @@ const erreurCreation = ref<string | null>(null);
 async function soumettreCreation(): Promise<void> {
   erreurCreation.value = null;
   try {
-    const dernierExercice = (exercices.value ?? [])[0];
+    // La liste est triée par date de début croissante : le dernier est le plus récent.
+    const liste = exercices.value ?? [];
+    const dernierExercice = liste[liste.length - 1];
     await creer.mutateAsync({
       date_debut: formulaire.date_debut,
       date_fin: formulaire.date_fin,
@@ -63,14 +66,36 @@ async function soumettreCreation(): Promise<void> {
 
 const exerciceCible = ref<Exercice | null>(null);
 const confirmationCloture = ref(false);
+const optionsCloture = reactive({ creer_exercice_suivant: true, generer_a_nouveaux: true });
+const erreurCloture = ref<string | null>(null);
+const messageCloture = ref<string | null>(null);
 
 function demanderCloture(e: Exercice): void {
   exerciceCible.value = e;
+  optionsCloture.creer_exercice_suivant = true;
+  optionsCloture.generer_a_nouveaux = true;
+  erreurCloture.value = null;
   confirmationCloture.value = true;
 }
 
 async function confirmerCloture(): Promise<void> {
-  if (exerciceCible.value) await cloturer.mutateAsync(exerciceCible.value.id);
+  if (!exerciceCible.value) return;
+  erreurCloture.value = null;
+  try {
+    const resultat = await cloturer.mutateAsync({
+      id: exerciceCible.value.id,
+      options: { ...optionsCloture },
+    });
+    const morceaux = ["Exercice clôturé."];
+    if (resultat.a_nouveaux_generes) morceaux.push("Les à-nouveaux ont été générés dans l'exercice suivant.");
+    if (resultat.avertissement) morceaux.push(resultat.avertissement);
+    messageCloture.value = morceaux.join(" ");
+    // Après la clôture, on bascule sur l'exercice suivant (s'il existe).
+    if (resultat.exercice_suivant) definirExerciceActif(resultat.exercice_suivant.id);
+    confirmationCloture.value = false;
+  } catch (e) {
+    erreurCloture.value = messageErreur(e);
+  }
 }
 
 async function reouvrirExercice(e: Exercice): Promise<void> {
@@ -118,6 +143,7 @@ function ouvrirPeriodes(e: Exercice): void {
     </BaseFormulaire>
 
     <p v-if="erreurANouveaux" class="text-sm text-danger">{{ erreurANouveaux }}</p>
+    <p v-if="messageCloture" class="rounded-md bg-success-bg px-3 py-2 text-sm text-success">{{ messageCloture }}</p>
 
     <BaseDataTable
       :colonnes="colonnes"
@@ -162,13 +188,45 @@ function ouvrirPeriodes(e: Exercice): void {
       </template>
     </BaseDataTable>
 
-    <ConfirmDialog
-      v-model:ouvert="confirmationCloture"
-      titre="Clôturer cet exercice ?"
-      message="Plus aucune écriture ne pourra y être enregistrée tant qu'il n'est pas rouvert."
-      libelle-confirmer="Clôturer"
-      dangereux
-      @confirmer="confirmerCloture"
-    />
+    <div
+      v-if="confirmationCloture"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      @click.self="confirmationCloture = false"
+    >
+      <div class="w-full max-w-md space-y-4 rounded-lg border border-border bg-surface p-6 shadow-lg">
+        <h2 class="text-base font-semibold text-text">Clôturer cet exercice ?</h2>
+        <p class="text-sm text-text-muted">
+          Le système contrôle que les écritures sont équilibrées et qu'aucune n'est en brouillon, clôture les mois
+          de travail, puis passe l'exercice en lecture seule : plus aucune écriture ne pourra y être créée,
+          modifiée, supprimée ni validée tant qu'il n'est pas rouvert.
+        </p>
+        <label class="flex items-start gap-2 text-sm text-text">
+          <input v-model="optionsCloture.creer_exercice_suivant" type="checkbox" class="mt-1" />
+          Créer l'exercice suivant s'il n'existe pas
+        </label>
+        <label class="flex items-start gap-2 text-sm text-text">
+          <input v-model="optionsCloture.generer_a_nouveaux" type="checkbox" class="mt-1" />
+          Générer les à-nouveaux (soldes des comptes de bilan, classes 1 à 5) dans l'exercice suivant
+        </label>
+        <p v-if="erreurCloture" class="text-sm text-danger">{{ erreurCloture }}</p>
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted"
+            @click="confirmationCloture = false"
+          >
+            Annuler
+          </button>
+          <button
+            type="button"
+            :disabled="cloturer.isPending.value"
+            class="rounded-md bg-danger px-3 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-60"
+            @click="confirmerCloture"
+          >
+            {{ cloturer.isPending.value ? "Clôture en cours…" : "Clôturer" }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

@@ -10,6 +10,13 @@
  * façon de lettrer des lignes de tiers différents — voir
  * ServiceComptabilite.lettrer côté backend).
  *
+ * Règles (point VIII du cahier V2) : au moins deux lignes, du MÊME compte,
+ * d'au moins DEUX JOURNAUX différents, avec total débit = total crédit ;
+ * chaque lettrage reçoit une lettre (A, B, … Z, AA…) unique pour le compte.
+ * Un lettrage peut être annulé (délettrage). Le bouton « Lettrage
+ * automatique » rapproche les paires débit/crédit de même montant issues de
+ * journaux différents.
+ *
  * Deux onglets : les lignes NON lettrées (candidates, à cocher pour former
  * un lettrage dont le solde doit tomber à zéro) et les lignes déjà
  * lettrées (regroupées par code, avec un bouton pour annuler un groupe).
@@ -25,10 +32,13 @@ import { computed, reactive, ref } from "vue";
 import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import { formaterMontant } from "@/core/ui/formatage";
-import { useComptesEntreprise, useLignesLettrage, useMutationsLettrage } from "./api";
+import { exporterLettrage, useComptesEntreprise, useLignesLettrage, useMutationsLettrage } from "./api";
 import { useListeTiers } from "@/modules/tiers/api";
 import { proposerGroupesLettrage } from "./proposerGroupesLettrage";
-import type { LigneLettrage } from "./types";
+import type { LigneLettrage as LigneLettrageBase } from "./types";
+
+// Le backend renvoie aussi le code du journal de l'écriture porteuse.
+type LigneLettrage = LigneLettrageBase & { code_journal?: string | null };
 
 const { contexteActif, aPermission } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
@@ -100,18 +110,29 @@ const solde = computed(() =>
   lignesSelectionnees.value.reduce((s, l) => s + (Number(l.debit) - Number(l.credit)), 0),
 );
 const equilibre = computed(() => Math.abs(solde.value) < 0.005);
-const peutLettrer = computed(() => lignesSelectionnees.value.length >= 2 && equilibre.value);
+const nbJournaux = computed(
+  () => new Set(lignesSelectionnees.value.map((l) => l.code_journal ?? "")).size,
+);
+const plusieursJournaux = computed(() => nbJournaux.value >= 2);
+const peutLettrer = computed(
+  () => lignesSelectionnees.value.length >= 2 && equilibre.value && plusieursJournaux.value,
+);
 
 // --- Rapprochement des tiers : suggestions automatiques ---------------------
 
-const propositions = computed(() => proposerGroupesLettrage(lignesNonLettrees.value ?? []));
+// Seules les propositions couvrant au moins deux journaux sont valides.
+const propositions = computed(() =>
+  proposerGroupesLettrage(lignesNonLettrees.value ?? []).filter(
+    (p) => new Set(p.lignes.map((l: LigneLettrage) => l.code_journal ?? "")).size >= 2,
+  ),
+);
 
 function selectionnerProposition(lignes: LigneLettrage[]): void {
   selection.clear();
   for (const l of lignes) selection.add(l.id);
 }
 
-const { lettrer, delettrer } = useMutationsLettrage(entrepriseId);
+const { lettrer, delettrer, lettrerAutomatiquement } = useMutationsLettrage(entrepriseId);
 const erreurLettrage = ref<string | null>(null);
 
 async function soumettreLettrage(): Promise<void> {
@@ -124,8 +145,45 @@ async function soumettreLettrage(): Promise<void> {
   }
 }
 
+const exportEnCours = ref(false);
+async function exporter(): Promise<void> {
+  if (!compteId.value) return;
+  exportEnCours.value = true;
+  erreurLettrage.value = null;
+  try {
+    await exporterLettrage(entrepriseId, compteId.value, tiersId.value);
+  } catch (e) {
+    erreurLettrage.value = messageErreur(e);
+  } finally {
+    exportEnCours.value = false;
+  }
+}
+
+const messageAuto = ref<string | null>(null);
+
+async function lettrerAuto(): Promise<void> {
+  if (!compteId.value) return;
+  erreurLettrage.value = null;
+  messageAuto.value = null;
+  try {
+    const r = await lettrerAutomatiquement.mutateAsync({ compteId: compteId.value, tiersId: tiersId.value });
+    messageAuto.value =
+      r.lettrages_crees > 0
+        ? `${r.lettrages_crees} lettrage(s) créé(s) : ${r.codes.join(", ")}.`
+        : "Aucune paire à rapprocher automatiquement.";
+  } catch (e) {
+    erreurLettrage.value = messageErreur(e);
+  }
+}
+
 async function delettrerGroupe(code: string): Promise<void> {
-  await delettrer.mutateAsync(code);
+  if (!compteId.value) return;
+  erreurLettrage.value = null;
+  try {
+    await delettrer.mutateAsync({ codeLettrage: code, compteId: compteId.value });
+  } catch (e) {
+    erreurLettrage.value = messageErreur(e);
+  }
 }
 </script>
 
@@ -160,6 +218,16 @@ async function delettrerGroupe(code: string): Promise<void> {
     </p>
 
     <template v-if="pretAAfficher">
+      <div class="flex justify-end">
+        <button
+          type="button"
+          :disabled="exportEnCours"
+          class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted disabled:opacity-60"
+          @click="exporter"
+        >
+          {{ exportEnCours ? "Export…" : "Exporter (Excel)" }}
+        </button>
+      </div>
       <div class="flex gap-2 border-b border-border">
         <button
           type="button"
@@ -180,6 +248,17 @@ async function delettrerGroupe(code: string): Promise<void> {
       </div>
 
       <div v-if="onglet === 'non-lettrees'" class="space-y-3">
+        <div v-if="aPermission('lettrage.creer')" class="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            :disabled="lettrerAutomatiquement.isPending.value"
+            class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted disabled:opacity-60"
+            @click="lettrerAuto"
+          >
+            Lettrage automatique
+          </button>
+          <span v-if="messageAuto" class="text-sm text-text-muted">{{ messageAuto }}</span>
+        </div>
         <div v-if="propositions.length > 0" class="space-y-2 rounded-lg border border-border bg-surface p-4">
           <h2 class="text-sm font-semibold text-text">Suggestions de rapprochement</h2>
           <p class="text-xs text-text-muted">
@@ -213,6 +292,7 @@ async function delettrerGroupe(code: string): Promise<void> {
               <tr>
                 <th class="px-3 py-2"></th>
                 <th class="px-3 py-2">Date</th>
+                <th class="px-3 py-2">Journal</th>
                 <th class="px-3 py-2">N°</th>
                 <th class="px-3 py-2">Référence</th>
                 <th class="px-3 py-2">Libellé</th>
@@ -221,9 +301,9 @@ async function delettrerGroupe(code: string): Promise<void> {
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
-              <tr v-if="chargementNonLettrees"><td colspan="7" class="px-3 py-4 text-center text-text-muted">Chargement…</td></tr>
+              <tr v-if="chargementNonLettrees"><td colspan="8" class="px-3 py-4 text-center text-text-muted">Chargement…</td></tr>
               <tr v-else-if="(lignesNonLettrees ?? []).length === 0">
-                <td colspan="7" class="px-3 py-4 text-center text-text-muted">Aucune ligne non lettrée.</td>
+                <td colspan="8" class="px-3 py-4 text-center text-text-muted">Aucune ligne non lettrée.</td>
               </tr>
               <tr
                 v-for="l in lignesNonLettrees"
@@ -236,6 +316,7 @@ async function delettrerGroupe(code: string): Promise<void> {
                   <input type="checkbox" :checked="selection.has(l.id)" @click.stop="basculerSelection(l)" />
                 </td>
                 <td class="px-3 py-2 text-text">{{ l.date_ecriture }}</td>
+                <td class="px-3 py-2 text-text">{{ l.code_journal ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.numero ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.reference_piece ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.libelle_ligne ?? l.libelle_ecriture }}</td>
@@ -253,6 +334,9 @@ async function delettrerGroupe(code: string): Promise<void> {
           <div class="text-sm">
             <span class="text-text-muted">{{ lignesSelectionnees.length }} ligne(s) sélectionnée(s) — solde : </span>
             <span :class="equilibre ? 'text-success' : 'text-danger'">{{ formaterMontant(solde) }}</span>
+            <p v-if="lignesSelectionnees.length >= 2 && !plusieursJournaux" class="mt-1 text-danger">
+              Il faut des lignes d'au moins deux journaux différents.
+            </p>
             <p v-if="erreurLettrage" class="mt-1 text-danger">{{ erreurLettrage }}</p>
           </div>
           <button
@@ -269,9 +353,10 @@ async function delettrerGroupe(code: string): Promise<void> {
       <div v-else class="space-y-3">
         <p v-if="chargementLettrees" class="text-sm text-text-muted">Chargement…</p>
         <p v-else-if="groupesLettres.length === 0" class="text-sm text-text-muted">Aucun lettrage pour le moment.</p>
+        <p v-if="erreurLettrage" class="text-sm text-danger">{{ erreurLettrage }}</p>
         <div v-for="[code, lignes] in groupesLettres" :key="code" class="overflow-hidden rounded-lg border border-border">
           <div class="flex items-center justify-between bg-surface-muted px-3 py-2">
-            <span class="text-sm font-medium text-text">Lettrage {{ code }}</span>
+            <span class="text-sm font-medium text-text">Lettre {{ code }}</span>
             <button
               v-if="aPermission('lettrage.annuler')"
               type="button"
@@ -285,6 +370,8 @@ async function delettrerGroupe(code: string): Promise<void> {
             <tbody class="divide-y divide-border">
               <tr v-for="l in lignes" :key="l.id">
                 <td class="px-3 py-2 text-text">{{ l.date_ecriture }}</td>
+                <td class="px-3 py-2 text-text">{{ l.code_journal ?? "—" }}</td>
+                <td class="px-3 py-2 text-text">{{ l.code_journal ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.numero ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.reference_piece ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.libelle_ligne ?? l.libelle_ecriture }}</td>

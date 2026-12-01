@@ -30,6 +30,21 @@ class ExerciceLecture(BaseModel):
     cree_le: datetime
 
 
+class ClotureDemande(BaseModel):
+    """Options de la clôture. Par défaut : l'exercice suivant est créé s'il
+    n'existe pas et les à-nouveaux y sont générés automatiquement."""
+
+    creer_exercice_suivant: bool = True
+    generer_a_nouveaux: bool = True
+
+
+class ClotureResultat(BaseModel):
+    exercice: ExerciceLecture
+    exercice_suivant: ExerciceLecture | None = None
+    a_nouveaux_generes: bool = False
+    avertissement: str | None = None
+
+
 class PeriodeCreation(BaseModel):
     date_debut: date
     date_fin: date

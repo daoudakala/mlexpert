@@ -34,6 +34,7 @@ import {
   useResumeJournal,
 } from "./api";
 import type { EcritureDuplication } from "./types";
+import { useExerciceActif, libelleExercice } from "@/core/exercice/useExerciceActif";
 import { useExercices } from "@/modules/exercices/api";
 import { useListeTiers } from "@/modules/tiers/api";
 import {
@@ -43,7 +44,6 @@ import {
   useMutationsDocuments,
 } from "@/modules/documents/api";
 import { CATEGORIES_DOCUMENT, type CategorieDocument } from "@/modules/documents/types";
-import BaseFormulaire from "@/core/ui/BaseFormulaire.vue";
 import CompteSelect from "./CompteSelect.vue";
 import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import { formaterMontant } from "@/core/ui/formatage";
@@ -124,21 +124,9 @@ function aujourdhui(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-const exerciceTravailId = ref("");
-watch(
-  exercices,
-  (liste) => {
-    if (exerciceTravailId.value || !liste || liste.length === 0) return;
-    const jour = aujourdhui();
-    const ouverts = liste.filter((e) => e.statut === "ouvert");
-    const choisi =
-      ouverts.find((e) => e.date_debut <= jour && jour <= e.date_fin) ??
-      ouverts[ouverts.length - 1] ??
-      liste[liste.length - 1];
-    exerciceTravailId.value = choisi.id;
-  },
-  { immediate: true },
-);
+// Exercice de travail = exercice actif de l'application (sélecteur de l'en-tête).
+const { exerciceId: exerciceActifId, exercice: exerciceActif } = useExerciceActif();
+const exerciceTravailId = computed(() => exerciceActifId.value ?? "");
 
 const { data: periodes } = usePeriodesExercice(entrepriseId, exerciceTravailId);
 const moisId = ref("");
@@ -156,7 +144,9 @@ watch(
     if (moisId.value || !liste || liste.length === 0) return;
     const jour = aujourdhui();
     const ouvertes = liste.filter((p) => p.statut === "ouverte");
-    const choisi = ouvertes.find((p) => p.date_debut <= jour && jour <= p.date_fin) ?? ouvertes[0];
+    // Mois imposé par la liste des mois du journal (?mois=<id>), sinon le mois en cours.
+    const demande = typeof route.query.mois === "string" ? ouvertes.find((p) => p.id === route.query.mois) : undefined;
+    const choisi = demande ?? ouvertes.find((p) => p.date_debut <= jour && jour <= p.date_fin) ?? ouvertes[0];
     if (choisi) moisId.value = choisi.id;
   },
   { immediate: true },
@@ -175,6 +165,8 @@ const estRan = computed(() => journalCourant.value?.type_journal === "a_nouveaux
 const raisonBlocage = computed<string | null>(() => {
   if (enEdition.value) return null;
   if (estRan.value) return "Le journal de report à nouveau n'est pas saisissable : il est généré automatiquement.";
+  if (exerciceActif.value?.statut === "cloture")
+    return "L'exercice actif est clôturé : il est en lecture seule, aucune saisie n'est possible.";
   if (aDesMois.value && !moisChoisi.value) return "Choisis le mois de travail avant de saisir.";
   if (moisChoisi.value?.statut === "cloturee") return "Ce mois est clôturé : aucune saisie n'est possible.";
   return null;
@@ -568,12 +560,10 @@ async function telechargerPiece(piece: NonNullable<typeof piecesJustificatives.v
     <div v-if="!enEdition && !estRan" class="space-y-3 rounded-lg border border-border bg-surface p-4">
       <div class="flex flex-wrap items-end gap-3">
         <div>
-          <label class="mb-1 block text-xs font-medium text-text-muted">Exercice</label>
-          <select v-model="exerciceTravailId" class="rounded-md border border-border px-2 py-1.5 text-sm text-text">
-            <option v-for="e in exercices" :key="e.id" :value="e.id">
-              {{ e.date_debut }} → {{ e.date_fin }}{{ e.statut === "cloture" ? " (clôturé)" : "" }}
-            </option>
-          </select>
+          <label class="mb-1 block text-xs font-medium text-text-muted">Exercice actif</label>
+          <p class="py-1.5 text-sm font-medium text-text">
+            {{ exerciceActif ? libelleExercice(exerciceActif) : "aucun" }}{{ exerciceActif?.statut === "cloture" ? " (clôturé)" : "" }}
+          </p>
         </div>
         <div>
           <label class="mb-1 block text-xs font-medium text-text-muted">Mois de travail</label>
@@ -640,17 +630,14 @@ async function telechargerPiece(piece: NonNullable<typeof piecesJustificatives.v
       <p class="mt-2 text-xs text-text-muted">Solde en débit − crédit, sur les comptes de trésorerie de ce journal (écritures validées).</p>
     </div>
 
-    <BaseFormulaire
+    <form
       v-if="!lectureSeule"
-      titre="Informations"
-      :erreur="erreur"
-      :en-envoi="enEnvoi"
-      :libelle-enregistrer="enEdition ? 'Enregistrer les modifications' : 'Enregistrer'"
-      @soumettre="soumettre"
-      @annuler="router.push({ name: 'comptabilite.ecritures' })"
+      class="space-y-4 rounded-lg border border-border bg-surface p-4 md:p-6"
+      @submit.prevent="soumettre"
     >
+      <h2 class="text-base font-semibold text-text">Informations</h2>
       <fieldset class="space-y-4">
-        <div class="grid grid-cols-2 gap-4">
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label class="mb-1 block text-sm font-medium text-text">Journal</label>
             <select v-model="formulaire.journal_id" required :disabled="enEdition" class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-60">
@@ -664,57 +651,39 @@ async function telechargerPiece(piece: NonNullable<typeof piecesJustificatives.v
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-4">
-          <div>
-            <label class="mb-1 block text-sm font-medium text-text">Numéro de pièce</label>
-            <input
-              v-if="!enEdition"
-              value="Généré automatiquement à l'enregistrement"
-              disabled
-              class="w-full rounded-md border border-border px-3 py-2 text-text-muted disabled:opacity-70"
-            />
-            <input v-else v-model="formulaire.reference_piece" class="w-full rounded-md border border-border px-3 py-2 text-text" />
-          </div>
-          <div>
-            <label class="mb-1 block text-sm font-medium text-text">Libellé</label>
-            <input v-model="formulaire.libelle" required minlength="2" class="w-full rounded-md border border-border px-3 py-2 text-text" />
-          </div>
+        <div>
+          <label class="mb-1 block text-sm font-medium text-text">Libellé</label>
+          <input v-model="formulaire.libelle" required minlength="2" class="w-full rounded-md border border-border px-3 py-2 text-text" />
         </div>
 
         <div class="space-y-3">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-text">Lignes</h3>
-            <button v-if="!lectureSeule" type="button" class="text-sm text-primary hover:underline" @click="ajouterLigne">
-              + Ajouter une ligne
-            </button>
-          </div>
+          <h3 class="text-sm font-semibold text-text">Lignes</h3>
 
-          <div v-for="(ligne, index) in formulaire.lignes" :key="index" class="grid grid-cols-12 items-end gap-2 rounded-md border border-border p-3">
-            <div class="col-span-4">
+          <div v-for="(ligne, index) in formulaire.lignes" :key="index" class="grid grid-cols-2 items-end gap-2 rounded-md border border-border p-3 md:grid-cols-12">
+            <div class="col-span-2 md:col-span-4">
               <label class="mb-1 block text-xs font-medium text-text-muted">Compte</label>
               <CompteSelect v-model="ligne.compte_id" :comptes="comptes" required />
             </div>
-            <div class="col-span-2">
+            <div class="col-span-1 md:col-span-2">
               <label class="mb-1 block text-xs font-medium text-text-muted">Tiers (optionnel)</label>
               <select v-model="ligne.tiers_id" class="w-full rounded-md border border-border px-2 py-1.5 text-sm text-text">
                 <option value="">— Aucun —</option>
                 <option v-for="t in tiersListe" :key="t.id" :value="t.id">{{ t.code }}</option>
               </select>
             </div>
-            <div class="col-span-2">
+            <div class="col-span-1 md:col-span-2">
               <label class="mb-1 block text-xs font-medium text-text-muted">Sens</label>
               <select v-model="ligne.sens" class="w-full rounded-md border border-border px-2 py-1.5 text-sm text-text">
                 <option value="debit">Débit</option>
                 <option value="credit">Crédit</option>
               </select>
             </div>
-            <div class="col-span-3">
+            <div class="col-span-1 md:col-span-3">
               <label class="mb-1 block text-xs font-medium text-text-muted">Montant</label>
               <MontantInput v-model="ligne.montant" required />
             </div>
-            <div class="col-span-1">
+            <div class="col-span-1 md:col-span-1">
               <button
-                v-if="!lectureSeule"
                 type="button"
                 :disabled="formulaire.lignes.length <= 2"
                 class="w-full rounded-md border border-border px-2 py-1.5 text-sm text-text hover:bg-surface-muted disabled:opacity-40"
@@ -725,13 +694,58 @@ async function telechargerPiece(piece: NonNullable<typeof piecesJustificatives.v
             </div>
           </div>
 
-          <p class="text-sm" :class="equilibree ? 'text-text-muted' : 'text-danger'">
-            Total débit : {{ formaterMontant(totalDebit) }} — Total crédit : {{ formaterMontant(totalCredit) }}
-            <span v-if="!equilibree"> (non équilibrée)</span>
-          </p>
+          <!-- Barre collante : « Ajouter une ligne » et les totaux restent
+               visibles en bas de l'écran pendant le défilement (mobile compris). -->
+          <div class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface py-2">
+            <button
+              type="button"
+              class="rounded-md border border-primary px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface-muted"
+              @click="ajouterLigne"
+            >
+              + Ajouter une ligne
+            </button>
+            <p class="text-sm" :class="equilibree ? 'text-text-muted' : 'text-danger'">
+              Débit : {{ formaterMontant(totalDebit) }} — Crédit : {{ formaterMontant(totalCredit) }}
+              <span v-if="!equilibree">(écart {{ formaterMontant(Math.abs(totalDebit - totalCredit)) }})</span>
+              <span v-else class="font-medium text-success">· équilibrée</span>
+            </p>
+          </div>
+        </div>
+
+        <!-- Après le contrôle d'équilibre : numéro de pièce, puis confirmation. -->
+        <div>
+          <label class="mb-1 block text-sm font-medium text-text">Numéro de pièce</label>
+          <input
+            v-if="!enEdition"
+            value="Généré automatiquement à l'enregistrement"
+            disabled
+            class="w-full rounded-md border border-border px-3 py-2 text-text-muted disabled:opacity-70"
+          />
+          <input v-else v-model="formulaire.reference_piece" class="w-full rounded-md border border-border px-3 py-2 text-text" />
         </div>
       </fieldset>
-    </BaseFormulaire>
+
+      <p v-if="erreur" class="text-sm text-danger">{{ erreur }}</p>
+      <p v-if="!equilibree" class="text-xs text-danger">
+        La confirmation est bloquée tant que le total débit n'est pas égal au total crédit.
+      </p>
+      <div class="flex justify-end gap-2">
+        <button
+          type="button"
+          class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted"
+          @click="router.push({ name: 'comptabilite.ecritures' })"
+        >
+          Annuler
+        </button>
+        <button
+          type="submit"
+          :disabled="enEnvoi || !equilibree || totalDebit <= 0 || !!raisonBlocage"
+          class="rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {{ enEnvoi ? "Enregistrement…" : enEdition ? "Enregistrer les modifications" : "Confirmer l'écriture" }}
+        </button>
+      </div>
+    </form>
 
     <div v-else class="space-y-4 rounded-lg border border-border bg-surface p-6 text-sm">
       <div class="grid grid-cols-2 gap-4">
@@ -777,6 +791,10 @@ async function telechargerPiece(piece: NonNullable<typeof piecesJustificatives.v
         <div class="flex items-center justify-between">
           <div>
             <p class="text-sm font-medium text-text">Écriture validée — {{ ecritureExistante.numero }}</p>
+            <p v-if="ecritureExistante.validee_par" class="text-sm text-text-muted">
+              Validée par {{ ecritureExistante.validee_par }}<template v-if="ecritureExistante.validee_le">
+                le {{ new Date(ecritureExistante.validee_le).toLocaleString("fr-FR") }}</template>.
+            </p>
             <p class="text-sm text-text-muted">Une correction se fait par une écriture d'extourne.</p>
           </div>
           <button type="button" class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted" @click="extourneOuvert = true">

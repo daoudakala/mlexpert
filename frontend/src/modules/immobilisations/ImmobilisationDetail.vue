@@ -4,6 +4,7 @@ import { useRoute } from "vue-router";
 
 import { useAuth } from "@/core/auth/useAuth";
 import { useComptesEntreprise, useJournaux } from "@/modules/comptabilite/api";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { useExercices } from "@/modules/exercices/api";
 import { useListeTiers } from "@/modules/tiers/api";
 import { messageErreur } from "@/core/api/erreurs";
@@ -25,6 +26,7 @@ const { data: immobilisation } = useImmobilisation(entrepriseId, immobilisationI
 const { data: lignes } = useLignesAmortissement(entrepriseId, immobilisationId);
 const { data: comptes } = useComptesEntreprise(entrepriseId);
 const { data: exercices } = useExercices(entrepriseId);
+const { exerciceId: exerciceActifId } = useExerciceActif();
 const { data: journaux } = useJournaux(entrepriseId);
 const { data: fournisseurs } = useListeTiers(
   entrepriseId,
@@ -81,7 +83,16 @@ async function enregistrerEdition(): Promise<void> {
 
 // --- Plan d'amortissement ---
 
+// Exercice proposé par défaut : l'exercice actif global (modifiable ici, car
+// on peut générer la dotation d'un autre exercice du plan).
 const exerciceChoisi = ref("");
+watch(
+  exerciceActifId,
+  (id) => {
+    if (id && !exerciceChoisi.value) exerciceChoisi.value = id;
+  },
+  { immediate: true },
+);
 const erreurGeneration = ref<string | null>(null);
 async function genererLigne(): Promise<void> {
   erreurGeneration.value = null;
@@ -90,7 +101,7 @@ async function genererLigne(): Promise<void> {
       immobilisationId: immobilisationId.value,
       exerciceId: exerciceChoisi.value,
     });
-    exerciceChoisi.value = "";
+    exerciceChoisi.value = exerciceActifId.value ?? "";
   } catch (e) {
     erreurGeneration.value = messageErreur(e);
   }

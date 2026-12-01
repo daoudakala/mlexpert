@@ -17,7 +17,7 @@ import { computed, ref } from "vue";
 
 import { useAuth } from "@/core/auth/useAuth";
 import { formaterMontant } from "@/core/ui/formatage";
-import { useExercices } from "@/modules/exercices/api";
+import { libelleExercice as libelleExerciceActif, useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { useTableauBord } from "./api";
 import type { IndicateurComparatif } from "./types";
 
@@ -28,26 +28,15 @@ const entrepriseId = computed(() => (peutVoir.value ? contexteActif.value?.entre
 
 // --- Exercice et période -----------------------------------------------------
 
-const { data: exercices } = useExercices(entrepriseId);
-const exerciceChoisi = ref<string | null>(null);
+// Exercice actif de toute l'application (sélecteur de l'en-tête). N-1 est toujours
+// l'exercice précédent de celui-ci (calculé côté serveur).
+const { exerciceId: exerciceChoisi, exercice: exerciceActifObjet } = useExerciceActif();
 // Le filtre par période a été retiré de l'écran : le tableau de bord porte
 // toujours sur l'exercice entier (le backend accepte encore des dates).
 const dateDebut = ref<string | null>(null);
 const dateFin = ref<string | null>(null);
 
 const { data: tb, isLoading, isError } = useTableauBord(entrepriseId, exerciceChoisi, dateDebut, dateFin);
-
-// L'exercice affiché dans la liste : celui choisi, sinon celui que le
-// backend a retenu (exercice courant).
-const exerciceAffiche = computed(() => exerciceChoisi.value ?? tb.value?.exercice_id ?? "");
-
-function libelleExercice(dateFinExercice: string): string {
-  return `Exercice ${dateFinExercice.slice(0, 4)}`;
-}
-
-function surChangementExercice(evenement: Event): void {
-  exerciceChoisi.value = (evenement.target as HTMLSelectElement).value || null;
-}
 
 // --- Formatage -----------------------------------------------------------------
 
@@ -154,17 +143,9 @@ const etapesSig = computed(() => {
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <select
-          :value="exerciceAffiche"
-          class="rounded-md border border-border px-3 py-1.5 text-sm text-text"
-          @change="surChangementExercice"
-        >
-          <option v-if="!exercices?.length" value="">Exercice courant</option>
-          <option v-for="e in exercices" :key="e.id" :value="e.id">{{ libelleExercice(e.date_fin) }}</option>
-        </select>
-
-      </div>
+      <p v-if="exerciceActifObjet" class="text-sm text-text-muted">
+        Exercice actif : <span class="font-medium text-text">{{ libelleExerciceActif(exerciceActifObjet) }}</span>
+      </p>
     </div>
 
     <p v-if="isLoading" class="text-sm text-text-muted">Chargement…</p>
@@ -175,16 +156,20 @@ const etapesSig = computed(() => {
     <template v-else>
       <!-- Ligne 1 : CA + marges -->
       <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div class="rounded-lg bg-surface-muted p-5">
-          <p class="text-sm text-text-muted">Chiffre d'affaires cumulé {{ tb.annee }}</p>
-          <p class="mt-4 text-xl font-semibold" :class="classeMontant(tb.chiffre_affaires.valeur)">
+        <div class="rounded-lg border border-border bg-surface p-5 text-center">
+          <p class="text-sm font-semibold text-text">Chiffre d'affaires cumulé {{ tb.annee }}</p>
+          <p class="mt-3 text-lg font-semibold" :class="nombre(tb.chiffre_affaires.valeur) < 0 ? 'text-danger' : 'text-primary'">
             {{ fcfa(tb.chiffre_affaires.valeur) }}
           </p>
-          <p class="mt-4 text-xs" :class="classeVariation(tb.chiffre_affaires)">
+          <div class="mt-3 h-2 overflow-hidden rounded-full bg-surface-muted">
+            <div
+              class="h-full rounded-full"
+              :class="nombre(tb.chiffre_affaires.valeur) < 0 ? 'bg-danger' : 'bg-primary'"
+              :style="{ width: nombre(tb.chiffre_affaires.valeur) === 0 ? '0%' : '100%' }"
+            />
+          </div>
+          <p class="mt-3 text-xs" :class="classeVariation(tb.chiffre_affaires)">
             {{ texteComparaison(tb.chiffre_affaires) }}
-          </p>
-          <p v-if="tb.chiffre_affaires.valeur_n1 !== null" class="text-xs font-medium text-text">
-            {{ fcfa(tb.chiffre_affaires.valeur_n1) }}
           </p>
         </div>
 

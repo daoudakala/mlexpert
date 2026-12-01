@@ -18,6 +18,18 @@ export interface ExerciceCreation {
   exercice_precedent_id?: string | null;
 }
 
+export interface ClotureDemande {
+  creer_exercice_suivant: boolean;
+  generer_a_nouveaux: boolean;
+}
+
+export interface ClotureResultat {
+  exercice: Exercice;
+  exercice_suivant: Exercice | null;
+  a_nouveaux_generes: boolean;
+  avertissement: string | null;
+}
+
 export interface Periode {
   id: string;
   entreprise_id: string;

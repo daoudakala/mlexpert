@@ -43,6 +43,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AccesRefuse, Conflit, RessourceIntrouvable, ValidationMetier
@@ -143,6 +144,15 @@ class EcheanceIgnoree:
 class ResultatGenerationEcheances:
     ecritures_creees: list[Ecriture] = field(default_factory=list)
     ignorees: list[EcheanceIgnoree] = field(default_factory=list)
+
+
+def _localiser_lignes(lignes) -> str:
+    """« Ligne 4 » ou « Lignes 4, 5, 9 » : où se trouve le groupe fautif
+    dans le fichier importé."""
+    numeros = sorted({l.numero_ligne for l in lignes if getattr(l, "numero_ligne", 0)})
+    if not numeros:
+        return "Lignes du fichier"
+    return ("Ligne " if len(numeros) == 1 else "Lignes ") + ", ".join(str(n) for n in numeros)
 
 
 def _decimal_importee(valeur: str) -> Decimal:
@@ -309,6 +319,15 @@ class LigneLettrage:
     credit: Decimal
     tiers_id: uuid.UUID | None
     code_lettrage: str | None
+    code_journal: str | None = None
+
+
+@dataclass
+class ResultatCloture:
+    exercice: Exercice
+    exercice_suivant: Exercice | None = None
+    a_nouveaux_generes: bool = False
+    avertissement: str | None = None
 
 
 class ServicePlanComptableGlobal:
@@ -641,7 +660,7 @@ class ServiceComptabilite:
                     numero = ligne.compte.strip()
                     compte = comptes_connus.get(numero)
                     if compte is None:
-                        raise ValidationMetier(f"Compte '{numero}' introuvable.")
+                        raise ValidationMetier(f"compte '{numero}' introuvable (ligne {ligne.numero_ligne}).")
                     libelle_ligne = ligne.libelle.strip() or None
                     if libelle_ecriture is None and libelle_ligne:
                         libelle_ecriture = libelle_ligne
@@ -667,7 +686,10 @@ class ServiceComptabilite:
             except (ValidationMetier, RessourceIntrouvable) as erreur:
                 ignorees.append(
                     EcritureImportIgnoree(
-                        journal=code_journal, date=date_brute, piece=piece, raison=str(erreur)
+                        journal=code_journal,
+                        date=date_brute,
+                        piece=piece,
+                        raison=f"{_localiser_lignes(lignes_groupe)} : {erreur}",
                     )
                 )
 
@@ -781,7 +803,12 @@ class ServiceComptabilite:
         if self.journaux.obtenir_par_code(code) is not None:
             raise Conflit(f"Le journal {code} existe déjà pour cette entreprise.")
 
-        journal = Journal(code=code, libelle=libelle, type_journal=type_journal.value)
+        journal = Journal(code=code, libelle=libelle, type_journal=type_journal.value, est_defaut=False)
+        # Un journal de banque ou de caisse a son compte de trésorerie : créé
+        # sous la racine 5211 (banque) ou 5711 (caisse) puis lié au journal.
+        if type_journal in (TypeJournal.BANQUE, TypeJournal.CAISSE):
+            compte = self._creer_compte_tresorerie(auteur_id=auteur_id, type_journal=type_journal, libelle=libelle)
+            journal.compte_tresorerie_id = compte.id
         self.journaux.ajouter(journal)
         self.journal_activite.enregistrer(
             module="comptabilite",
@@ -791,9 +818,102 @@ class ServiceComptabilite:
             type_objet="Journal",
             objet_id=journal.id,
             description=f"Création du journal {code} — {libelle}.",
-            valeurs_apres={"code": code, "libelle": libelle, "type_journal": type_journal.value},
+            valeurs_apres={
+                "code": code,
+                "libelle": libelle,
+                "type_journal": type_journal.value,
+                "compte_tresorerie_id": str(journal.compte_tresorerie_id) if journal.compte_tresorerie_id else None,
+            },
         )
         return journal
+
+    def _creer_compte_tresorerie(
+        self, *, auteur_id: uuid.UUID, type_journal: TypeJournal, libelle: str
+    ) -> Compte:
+        """Premier numéro libre 521101…521199 (banque) ou 571101…571199 (caisse),
+        sous-compte du 521100 / 571100 du plan s'il existe."""
+        racine = "5211" if type_journal == TypeJournal.BANQUE else "5711"
+        parent = self.comptes_globaux.obtenir_par_numero(f"{racine}00")
+        for rang in range(1, 100):
+            numero = f"{racine}{rang:02d}"
+            if (
+                self.comptes_globaux.obtenir_par_numero(numero) is None
+                and self.comptes.obtenir_par_numero_extension(numero) is None
+            ):
+                return self.creer_extension_compte(
+                    auteur_id=auteur_id,
+                    numero=numero,
+                    libelle=libelle[:150].upper(),
+                    classe=5,
+                    compte_parent_id=parent.id if parent is not None else None,
+                )
+        raise ValidationMetier(f"Plus aucun numéro de compte libre sous {racine}.")
+
+    def reactiver_journal(self, journal_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
+        journal = self._obtenir_journal_ou_lever(journal_id)
+        if journal.actif:
+            raise ValidationMetier("Ce journal est déjà actif.")
+        journal.actif = True
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.ANNULER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Journal",
+            objet_id=journal.id,
+            description=f"Réactivation du journal {journal.code}.",
+            valeurs_avant={"actif": False},
+            valeurs_apres={"actif": True},
+        )
+
+    def supprimer_journal(self, journal_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
+        """Seuls les journaux créés par l'utilisateur, sans aucune écriture
+        (brouillon ou validée), peuvent être supprimés. Le compte de
+        trésorerie créé avec le journal est supprimé aussi s'il n'est pas
+        utilisé ; sinon il est conservé."""
+        journal = self._obtenir_journal_ou_lever(journal_id)
+        if journal.est_defaut or journal.type_journal == TypeJournal.A_NOUVEAUX.value:
+            raise ValidationMetier(
+                f"Le journal {journal.code} est un journal par défaut : il ne peut pas être "
+                "supprimé (seulement désactivé)."
+            )
+        if self.ecritures.lister(journal_id=journal.id, limite=1):
+            raise ValidationMetier(
+                f"Le journal {journal.code} contient des écritures : suppression refusée."
+            )
+        code, libelle, compte_id = journal.code, journal.libelle, journal.compte_tresorerie_id
+        try:
+            with self.db.begin_nested():
+                self.db.delete(journal)
+                self.db.flush()
+        except IntegrityError:
+            raise ValidationMetier(
+                f"Le journal {code} est encore utilisé (modèle d'écriture, écriture récurrente, "
+                "compte bancaire…) : désactive-le plutôt."
+            ) from None
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.SUPPRIMER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Journal",
+            objet_id=journal_id,
+            description=f"Suppression du journal {code} — {libelle}.",
+            valeurs_avant={"code": code, "libelle": libelle},
+        )
+        if compte_id is not None:
+            try:
+                with self.db.begin_nested():
+                    self.supprimer_extension_compte(compte_id, auteur_id=auteur_id)
+            except ValidationMetier:
+                pass  # compte utilisé ailleurs : conservé
+
+    def numero_compte(self, compte_id: uuid.UUID | None) -> str | None:
+        if compte_id is None:
+            return None
+        compte = self.comptes.obtenir(compte_id)
+        return compte.numero if compte is not None else None
 
     def desactiver_journal(self, journal_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
         journal = self._obtenir_journal_ou_lever(journal_id)
@@ -1360,6 +1480,7 @@ class ServiceComptabilite:
     ) -> Ecriture:
         ecriture = self._obtenir_ecriture_ou_lever(ecriture_id)
         self._verifier_brouillon(ecriture)
+        self._verifier_exercice_ouvert(self._obtenir_exercice_ou_lever(ecriture.exercice_id))
         journal = self._obtenir_journal_ou_lever(ecriture.journal_id)
         self._verifier_ran_non_modifiable(journal)
 
@@ -1396,6 +1517,7 @@ class ServiceComptabilite:
     def supprimer_ecriture(self, ecriture_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
         ecriture = self._obtenir_ecriture_ou_lever(ecriture_id)
         self._verifier_brouillon(ecriture)
+        self._verifier_exercice_ouvert(self._obtenir_exercice_ou_lever(ecriture.exercice_id))
         self._verifier_ran_non_modifiable(self._obtenir_journal_ou_lever(ecriture.journal_id))
         self.db.delete(ecriture)  # les lignes suivent par ondelete=CASCADE
         self.db.flush()
@@ -1469,6 +1591,7 @@ class ServiceComptabilite:
                 code=self.CODE_JOURNAL_A_NOUVEAUX,
                 libelle="À-nouveaux",
                 type_journal=TypeJournal.A_NOUVEAUX.value,
+                est_defaut=True,
             )
             self.journaux.ajouter(journal)
 
@@ -1509,11 +1632,10 @@ class ServiceComptabilite:
 
         reporting = RepositoryReporting(self.db, self.entreprise_id)
         lignes: list[LigneSaisie] = []
-        for compte_id, _numero, _libelle, total_debit, total_credit in reporting.totaux_par_compte(
+        for compte_id, _numero, _libelle, classe, total_debit, total_credit in reporting.totaux_par_compte(
             precedent.id
         ):
-            compte = self.comptes.obtenir(compte_id)
-            if compte is None or compte.classe not in self.CLASSES_BILAN:
+            if classe not in self.CLASSES_BILAN:
                 continue
             solde = total_debit - total_credit
             if solde == 0:
@@ -1540,6 +1662,127 @@ class ServiceComptabilite:
             lignes=lignes,
         )
         return self.valider_ecriture(ecriture.id, auteur_id=auteur_id)
+
+    # --- Clôture d'exercice (cahier, section 7.2) ----------------------------
+
+    def cloturer_exercice(
+        self,
+        exercice_id: uuid.UUID,
+        *,
+        auteur_id: uuid.UUID,
+        creer_exercice_suivant: bool = True,
+        generer_a_nouveaux: bool = True,
+    ) -> "ResultatCloture":
+        """Clôture l'exercice : contrôle qu'aucune écriture n'est en brouillon et
+        que les écritures validées sont équilibrées (hors classe 9), clôture les
+        mois de travail encore ouverts, passe l'exercice à « Clôturé », puis
+        — si demandé — crée l'exercice suivant (s'il n'existe pas) et y génère
+        les à-nouveaux (soldes des classes 1 à 5). Tout se fait dans la
+        transaction de l'appelant : une erreur annule l'ensemble."""
+        exercice = self._obtenir_exercice_ou_lever(exercice_id)
+        if exercice.statut == StatutExercice.CLOTURE.value:
+            raise ValidationMetier("Cet exercice est déjà clôturé.")
+
+        brouillons = self.ecritures.lister(exercice_id=exercice_id, statut=StatutEcriture.BROUILLON.value)
+        if brouillons:
+            raise ValidationMetier(
+                f"{len(brouillons)} écriture(s) sont encore en brouillon : valide-les ou "
+                "supprime-les avant de clôturer l'exercice."
+            )
+        reporting = RepositoryReporting(self.db, self.entreprise_id)
+        total_debit = Decimal("0")
+        total_credit = Decimal("0")
+        for _id, numero, _lib, classe, debit, credit in reporting.totaux_par_compte(exercice_id):
+            if classe == 9:
+                continue
+            total_debit += debit
+            total_credit += credit
+        if total_debit != total_credit:
+            raise ValidationMetier(
+                "Les écritures de l'exercice ne sont pas équilibrées : total débit "
+                f"{total_debit} ≠ total crédit {total_credit}. Corrige avant de clôturer."
+            )
+
+        for periode in self.periodes.lister_pour_exercice(exercice_id):
+            if periode.statut == StatutPeriode.OUVERTE.value:
+                periode.statut = StatutPeriode.CLOTUREE.value
+        exercice.statut = StatutExercice.CLOTURE.value
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="exercices",
+            type_action=TypeAction.VALIDER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Exercice",
+            objet_id=exercice.id,
+            description="Clôture de l'exercice.",
+            valeurs_avant={"statut": StatutExercice.OUVERT.value},
+            valeurs_apres={"statut": StatutExercice.CLOTURE.value},
+        )
+
+        suivant = self._trouver_exercice_suivant(exercice)
+        if suivant is None and creer_exercice_suivant:
+            suivant = self._creer_exercice_suivant(exercice, auteur_id=auteur_id)
+        elif suivant is not None and suivant.exercice_precedent_id is None:
+            suivant.exercice_precedent_id = exercice.id
+            self.db.flush()
+
+        resultat = ResultatCloture(exercice=exercice, exercice_suivant=suivant)
+        if not generer_a_nouveaux:
+            return resultat
+        if suivant is None:
+            resultat.avertissement = (
+                "Aucun exercice suivant : crée-le, puis génère les à-nouveaux depuis la liste des exercices."
+            )
+            return resultat
+        journal = self.journaux.obtenir_par_code(self.CODE_JOURNAL_A_NOUVEAUX)
+        if journal is not None and self.ecritures.lister(
+            journal_id=journal.id, exercice_id=suivant.id, limite=1
+        ):
+            resultat.avertissement = "Les à-nouveaux de l'exercice suivant existaient déjà : conservés."
+            return resultat
+        try:
+            self.generer_a_nouveaux(suivant.id, auteur_id=auteur_id)
+            resultat.a_nouveaux_generes = True
+        except ValidationMetier as erreur:
+            resultat.avertissement = f"À-nouveaux non générés : {erreur}"
+        return resultat
+
+    def _trouver_exercice_suivant(self, exercice: Exercice) -> Exercice | None:
+        candidats = self.exercices.lister(limite=1000)
+        for autre in candidats:
+            if autre.exercice_precedent_id == exercice.id:
+                return autre
+        lendemain = exercice.date_fin + timedelta(days=1)
+        return next((a for a in candidats if a.date_debut == lendemain), None)
+
+    def _creer_exercice_suivant(self, exercice: Exercice, *, auteur_id: uuid.UUID) -> Exercice:
+        """Même durée en mois que l'exercice clôturé, à compter du lendemain."""
+        debut = exercice.date_fin + timedelta(days=1)
+        duree = (exercice.date_fin.year - exercice.date_debut.year) * 12 + (
+            exercice.date_fin.month - exercice.date_debut.month
+        ) + 1
+        index = debut.year * 12 + (debut.month - 1) + duree - 1
+        annee, mois = divmod(index, 12)
+        fin = date(annee, mois + 1, calendar.monthrange(annee, mois + 1)[1])
+        suivant = Exercice(
+            date_debut=debut,
+            date_fin=fin,
+            statut=StatutExercice.OUVERT.value,
+            exercice_precedent_id=exercice.id,
+        )
+        self.exercices.ajouter(suivant)
+        self.journal_activite.enregistrer(
+            module="exercices",
+            type_action=TypeAction.CREER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Exercice",
+            objet_id=suivant.id,
+            description=f"Création automatique de l'exercice {debut} → {fin} à la clôture du précédent.",
+            valeurs_apres={"date_debut": str(debut), "date_fin": str(fin)},
+        )
+        return suivant
 
     # --- Écritures : validation, immuabilité, extourne ----------------------
 
@@ -1647,6 +1890,7 @@ class ServiceComptabilite:
         journal = self._obtenir_journal_ou_lever(originale.journal_id)
         self._verifier_ran_non_modifiable(journal)
         exercice = self._obtenir_exercice_ou_lever(originale.exercice_id)
+        self._verifier_exercice_ouvert(exercice)
         self._verifier_date_dans_exercice(date_ecriture, exercice)
         self._verifier_mois_ouvert(journal, date_ecriture, originale.exercice_id)
 
@@ -1725,6 +1969,19 @@ class ServiceComptabilite:
         resultats = self.lignes_ecriture.lister_pour_lettrage(
             compte_id, tiers_id=tiers_id, lettrees=lettrees
         )
+        # Code du journal de chaque écriture (une seule requête) : le lettrage
+        # exige des lignes d'au moins deux journaux différents.
+        ids_ecritures = {ligne.ecriture_id for ligne, *_ in resultats}
+        codes_journaux: dict[uuid.UUID, str] = {}
+        if ids_ecritures:
+            codes_journaux = {
+                ecriture_id: code
+                for ecriture_id, code in self.db.execute(
+                    select(Ecriture.id, Journal.code)
+                    .join(Journal, Journal.id == Ecriture.journal_id)
+                    .where(Ecriture.id.in_(ids_ecritures))
+                ).all()
+            }
         return [
             LigneLettrage(
                 id=ligne.id,
@@ -1738,9 +1995,41 @@ class ServiceComptabilite:
                 credit=ligne.credit,
                 tiers_id=ligne.tiers_id,
                 code_lettrage=ligne.code_lettrage,
+                code_journal=codes_journaux.get(ligne.ecriture_id),
             )
             for ligne, date_ecriture, numero, reference_piece, libelle_ecriture in resultats
         ]
+
+    @staticmethod
+    def _lettre_depuis_rang(rang: int) -> str:
+        """0 -> A, 25 -> Z, 26 -> AA, 27 -> AB... (numérotation « Excel »)."""
+        lettre = ""
+        rang += 1
+        while rang > 0:
+            rang, reste = divmod(rang - 1, 26)
+            lettre = chr(ord("A") + reste) + lettre
+        return lettre
+
+    def _prochaine_lettre(self, compte_id: uuid.UUID) -> str:
+        """Première lettre libre pour CE compte : une lettre est unique par
+        compte (le même code peut servir sur un autre compte) et redevient
+        libre si son lettrage est annulé. Les anciens codes aléatoires
+        (« LET… ») sont ignorés."""
+        utilisees = set(
+            self.db.scalars(
+                select(LigneEcriture.code_lettrage)
+                .where(
+                    LigneEcriture.entreprise_id == self.entreprise_id,
+                    LigneEcriture.compte_id == compte_id,
+                    LigneEcriture.code_lettrage.isnot(None),
+                )
+                .distinct()
+            ).all()
+        )
+        rang = 0
+        while self._lettre_depuis_rang(rang) in utilisees:
+            rang += 1
+        return self._lettre_depuis_rang(rang)
 
     def lettrer(self, *, auteur_id: uuid.UUID, ligne_ecriture_ids: list[uuid.UUID]) -> str:
         if len(ligne_ecriture_ids) < 2:
@@ -1754,6 +2043,7 @@ class ServiceComptabilite:
         if not compte.lettrable:
             raise ValidationMetier(f"Le compte {compte.numero} n'est pas lettrable.")
 
+        journaux_distincts: set[uuid.UUID] = set()
         for ligne in lignes:
             if ligne.code_lettrage is not None:
                 raise ValidationMetier("Une ligne déjà lettrée ne peut pas l'être à nouveau.")
@@ -1772,12 +2062,19 @@ class ServiceComptabilite:
                     "Seules les lignes d'écritures validées peuvent être lettrées — une "
                     "écriture en brouillon reste modifiable."
                 )
+            journaux_distincts.add(ecriture.journal_id)
+
+        if len(journaux_distincts) < 2:
+            raise ValidationMetier(
+                "Le lettrage doit rapprocher des lignes d'au moins deux journaux différents "
+                "(par exemple une facture en journal d'achats et son règlement en banque)."
+            )
 
         solde = sum((ligne.debit - ligne.credit for ligne in lignes), Decimal("0"))
         if solde != 0:
             raise ValidationMetier(f"Le lettrage n'est pas équilibré : solde {solde} ≠ 0.")
 
-        code = f"LET{uuid.uuid4().hex[:10].upper()}"
+        code = self._prochaine_lettre(compte.id)
         for ligne in lignes:
             ligne.code_lettrage = code
         self.db.flush()
@@ -1794,10 +2091,20 @@ class ServiceComptabilite:
         )
         return code
 
-    def delettrer(self, code_lettrage: str, *, auteur_id: uuid.UUID) -> None:
+    def delettrer(
+        self, code_lettrage: str, *, auteur_id: uuid.UUID, compte_id: uuid.UUID | None = None
+    ) -> None:
+        """Annule un lettrage. Une lettre n'étant unique que PAR COMPTE, le
+        compte est obligatoire dès que le code existe sur plusieurs comptes."""
         lignes = self.lignes_ecriture.lister_par_code_lettrage(code_lettrage)
+        if compte_id is not None:
+            lignes = [l for l in lignes if l.compte_id == compte_id]
         if not lignes:
             raise RessourceIntrouvable("Aucun lettrage trouvé pour ce code.")
+        if len({l.compte_id for l in lignes}) > 1:
+            raise ValidationMetier(
+                f"Le code « {code_lettrage} » existe sur plusieurs comptes : précisez le compte."
+            )
         compte_id = lignes[0].compte_id
         for ligne in lignes:
             ligne.code_lettrage = None
@@ -1813,6 +2120,40 @@ class ServiceComptabilite:
             description=f"Annulation du lettrage {code_lettrage}.",
             valeurs_avant={"code_lettrage": code_lettrage},
         )
+
+    def lettrage_automatique(
+        self,
+        compte_id: uuid.UUID,
+        *,
+        auteur_id: uuid.UUID,
+        tiers_id: uuid.UUID | None = None,
+    ) -> list[str]:
+        """Lettrage automatique PRUDENT : ne rapproche que des PAIRES — une
+        ligne au débit et une ligne au crédit de même montant, de journaux
+        différents (et du même tiers pour un compte collectif), en prenant
+        les plus anciennes d'abord. Les regroupements de plus de deux lignes
+        restent manuels. Renvoie les lettres créées."""
+        lignes = [
+            l
+            for l in self.lister_lignes_lettrage(compte_id, tiers_id=tiers_id, lettrees=False)
+        ]
+        collectif = self._obtenir_compte_ou_lever(compte_id).est_collectif
+        creees: list[str] = []
+        utilisees: set[uuid.UUID] = set()
+        debits = [l for l in lignes if l.debit > 0]
+        credits = [l for l in lignes if l.credit > 0]
+        for d in debits:
+            for c in credits:
+                if c.id in utilisees or d.id in utilisees:
+                    continue
+                if d.debit != c.credit or d.code_journal == c.code_journal:
+                    continue
+                if collectif and d.tiers_id != c.tiers_id:
+                    continue
+                creees.append(self.lettrer(auteur_id=auteur_id, ligne_ecriture_ids=[d.id, c.id]))
+                utilisees.update((d.id, c.id))
+                break
+        return creees
 
     # --- Journaux de caisse / banque : récapitulatif d'un mois ----------------
 
@@ -1978,17 +2319,17 @@ class ServiceComptabilite:
             )
 
     def _verifier_exercice_ouvert(self, exercice: Exercice) -> None:
+        """Un exercice clôturé est en lecture seule, sans exception : création,
+        modification, suppression et validation d'écritures sont refusées.
+        (L'ancien paramètre `Entreprise.blocage_ecritures_cloture` n'est plus
+        consulté.)"""
         if exercice.statut == StatutExercice.OUVERT.value:
             return
-        # Paramétrable par entreprise (cahier, section 7.2 "selon
-        # paramétrage") — voir `Entreprise.blocage_ecritures_cloture`.
-        # `True` si l'entreprise est introuvable (ne devrait pas arriver,
-        # mais on ne désactive jamais silencieusement un garde-fou sur un
-        # état incohérent).
-        entreprise = self.entreprises.obtenir(self.entreprise_id)
-        if entreprise is not None and not entreprise.blocage_ecritures_cloture:
-            return
-        raise ValidationMetier("Impossible d'agir sur une écriture d'un exercice clôturé.")
+        raise ValidationMetier(
+            f"L'exercice {exercice.date_debut:%d/%m/%Y} → {exercice.date_fin:%d/%m/%Y} est clôturé : "
+            "il est en lecture seule (création, modification, suppression et validation "
+            "d'écritures refusées). Rouvre l'exercice pour y intervenir."
+        )
 
     def _verifier_ran_non_modifiable(self, journal: Journal) -> None:
         """Le journal de report à nouveau n'est alimenté que par la
