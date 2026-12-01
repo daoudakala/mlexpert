@@ -239,11 +239,14 @@ const etapesSig = computed(() => {
           <div class="mt-4 space-y-3">
             <div v-for="l in lignesFrBfr" :key="l.sigle" class="flex items-center gap-3">
               <span class="w-8 text-xs text-text-muted">{{ l.sigle }}</span>
-              <div class="flex-1">
+              <div class="min-w-0 flex-1">
+                <!-- Le montant ne passe jamais à la ligne : la barre est au
+                     moins aussi large que son texte (min-width: max-content),
+                     même quand sa valeur est très petite devant l'autre. -->
                 <div
-                  class="rounded px-2 py-2 text-center text-xs font-medium text-white"
+                  class="whitespace-nowrap rounded px-3 py-2 text-center text-xs font-medium text-white"
                   :class="l.valeur < 0 ? 'bg-[#c4264f]' : 'bg-[#2f9e5b]'"
-                  :style="{ width: `${l.largeur}%` }"
+                  :style="{ width: `${l.largeur}%`, minWidth: 'max-content' }"
                 >
                   {{ fcfa(l.valeur) }}
                 </div>
