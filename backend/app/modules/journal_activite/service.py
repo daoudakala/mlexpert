@@ -125,6 +125,15 @@ class ServiceJournalActivite:
     def lister_pour_objet(self, type_objet: str, objet_id: uuid.UUID) -> list[EntreeJournalActivite]:
         return self._enrichir(self.entrees.lister_pour_objet(type_objet, objet_id))
 
+    def derniere_action_par_objets(
+        self, type_objet: str, type_action: TypeAction | str, objet_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, EntreeJournalActivite]:
+        """Ex. « qui a validé ces écritures, et quand » : la dernière entrée
+        `type_action` de chaque objet, avec le nom de son auteur."""
+        brutes = self.entrees.derniere_par_objets(type_objet, str(type_action), objet_ids)
+        enrichies = self._enrichir(list(brutes.values()))
+        return {e.objet_id: e for e in enrichies if e.objet_id is not None}
+
     # --- Aides internes -------------------------------------------------------
 
     def _enrichir(self, entrees: list[JournalActivite]) -> list[EntreeJournalActivite]:
