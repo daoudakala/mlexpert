@@ -151,7 +151,12 @@ async function exporter(): Promise<void> {
 // que soit son statut). Le passage en édition est un geste explicite
 // (« Modifier »), réservé aux brouillons.
 const ecritureDetailId = ref<string | null>(null);
-const { data: ecritureDetail, isLoading: chargementDetail } = useEcriture(entrepriseId, ecritureDetailId);
+const {
+  data: ecritureDetail,
+  isPending: detailEnAttente,
+  isError: detailEnErreur,
+  error: erreurDetail,
+} = useEcriture(entrepriseId, ecritureDetailId);
 const { data: comptesDetail } = useComptesEntreprise(entrepriseId, computed(() => ({ limite: 5000 })));
 
 function ouvrir(ligne: EcritureLecture): void {
@@ -333,13 +338,14 @@ const totalCreditDetail = computed(() =>
       </template>
     </BaseDataTable>
     <!-- Détail d'une écriture (lecture seule) -->
+    <Teleport to="body">
     <div
       v-if="ecritureDetailId"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       @click.self="fermerDetail"
     >
       <div class="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-lg bg-surface p-5 shadow-xl">
-        <p v-if="chargementDetail" class="text-sm text-text-muted">Chargement…</p>
+        <p v-if="detailEnAttente" class="text-sm text-text-muted">Chargement…</p>
         <template v-else-if="ecritureDetail">
           <div class="flex items-start justify-between gap-3">
             <div>
@@ -421,8 +427,11 @@ const totalCreditDetail = computed(() =>
             </button>
           </div>
         </template>
-        <p v-else class="text-sm text-danger">Impossible de charger cette écriture.</p>
+        <p v-else class="text-sm text-danger">
+          Impossible de charger cette écriture{{ detailEnErreur ? ` : ${messageErreur(erreurDetail)}` : "." }}
+        </p>
       </div>
     </div>
+    </Teleport>
   </div>
 </template>
