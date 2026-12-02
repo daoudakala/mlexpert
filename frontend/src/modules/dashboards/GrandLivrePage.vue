@@ -12,7 +12,7 @@ import { messageErreur } from "@/core/api/erreurs";
 import { useAuth } from "@/core/auth/useAuth";
 import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { formaterMontant } from "@/core/ui/formatage";
-import { useComptesEntreprise, useJournaux } from "@/modules/comptabilite/api";
+import { useJournaux } from "@/modules/comptabilite/api";
 import { exporterGrandLivreGeneral, useGrandLivreGeneral, type FiltresGrandLivre } from "./api";
 
 const { contexteActif, aPermission } = useAuth();
@@ -23,9 +23,6 @@ const { data: journaux } = useJournaux(
   computed(() => (aPermission("journal.consulter") ? entrepriseId.value : null)),
   computed(() => false),
 );
-
-// Suggestions pour les champs « compte » (le plan comptable de l'entreprise).
-const { data: comptes } = useComptesEntreprise(entrepriseId);
 
 // Les filtres saisis ne partent qu'au clic sur « Appliquer » (ou Entrée).
 const saisie = reactive<FiltresGrandLivre>({
@@ -177,13 +174,10 @@ const champ =
         <div>
           <label class="mb-1 block text-xs font-medium text-text-muted">Comptes</label>
           <div class="flex items-center gap-2">
-            <input v-model="saisie.compteDebut" list="gl-comptes" placeholder="Du compte" :class="champ" />
+            <input v-model="saisie.compteDebut" placeholder="Du compte (ex. 411)" :class="champ" />
             <span class="text-xs text-text-muted">à</span>
-            <input v-model="saisie.compteFin" list="gl-comptes" placeholder="Au compte" :class="champ" />
+            <input v-model="saisie.compteFin" placeholder="Au compte (ex. 521)" :class="champ" />
           </div>
-          <datalist id="gl-comptes">
-            <option v-for="c in comptes ?? []" :key="c.id" :value="c.numero">{{ c.libelle }}</option>
-          </datalist>
           <p v-if="grandLivre" class="mt-1 text-xs text-text-muted">{{ resumeComptes }}</p>
         </div>
 
