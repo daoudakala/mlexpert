@@ -6,9 +6,12 @@ import { useAuth } from "@/core/auth/useAuth";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { messageErreur } from "@/core/api/erreurs";
+import { formaterMontant } from "@/core/ui/formatage";
 import { libelleExercice, useExerciceActif } from "@/core/exercice/useExerciceActif";
 import {
   exporterJournalEcritures,
+  useComptesEntreprise,
+  useEcriture,
   useJournaux,
   useListeEcritures,
   useMutationsEcritures,
@@ -144,9 +147,39 @@ async function exporter(): Promise<void> {
   }
 }
 
+// Clic sur une écriture : on ouvre d'abord son DÉTAIL en lecture seule (quel
+// que soit son statut). Le passage en édition est un geste explicite
+// (« Modifier »), réservé aux brouillons.
+const ecritureDetailId = ref<string | null>(null);
+const { data: ecritureDetail, isLoading: chargementDetail } = useEcriture(entrepriseId, ecritureDetailId);
+const { data: comptesDetail } = useComptesEntreprise(entrepriseId, computed(() => ({ limite: 5000 })));
+
 function ouvrir(ligne: EcritureLecture): void {
-  router.push({ name: "comptabilite.ecriture", params: { id: ligne.id } });
+  ecritureDetailId.value = ligne.id;
 }
+function fermerDetail(): void {
+  ecritureDetailId.value = null;
+}
+function modifierDepuisDetail(): void {
+  const id = ecritureDetailId.value;
+  if (!id) return;
+  ecritureDetailId.value = null;
+  router.push({ name: "comptabilite.ecriture", params: { id } });
+}
+function libelleCompte(compteId: string): string {
+  const c = (comptesDetail.value ?? []).find((x) => x.id === compteId);
+  return c ? `${c.numero} — ${c.libelle}` : "—";
+}
+function libelleJournal(journalId: string): string {
+  const j = (journaux.value ?? []).find((x) => x.id === journalId);
+  return j ? `${j.code} — ${j.libelle}` : "—";
+}
+const totalDebitDetail = computed(() =>
+  (ecritureDetail.value?.lignes ?? []).reduce((t, l) => t + Number(l.debit), 0),
+);
+const totalCreditDetail = computed(() =>
+  (ecritureDetail.value?.lignes ?? []).reduce((t, l) => t + Number(l.credit), 0),
+);
 </script>
 
 <template>
@@ -299,5 +332,97 @@ function ouvrir(ligne: EcritureLecture): void {
         />
       </template>
     </BaseDataTable>
+    <!-- Détail d'une écriture (lecture seule) -->
+    <div
+      v-if="ecritureDetailId"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      @click.self="fermerDetail"
+    >
+      <div class="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-lg bg-surface p-5 shadow-xl">
+        <p v-if="chargementDetail" class="text-sm text-text-muted">Chargement…</p>
+        <template v-else-if="ecritureDetail">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-semibold text-text">
+                Écriture {{ ecritureDetail.numero ?? "(brouillon)" }}
+              </h2>
+              <p class="text-sm text-text-muted">{{ ecritureDetail.libelle }}</p>
+            </div>
+            <StatutBadge
+              :libelle="ecritureDetail.statut === 'validee' ? 'Validée' : 'Brouillon'"
+              :tonalite="ecritureDetail.statut === 'validee' ? 'succes' : 'avertissement'"
+            />
+          </div>
+
+          <dl class="mt-4 grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
+            <div>
+              <dt class="text-text-muted">Date</dt>
+              <dd class="text-text">{{ ecritureDetail.date_ecriture }}</dd>
+            </div>
+            <div>
+              <dt class="text-text-muted">Journal</dt>
+              <dd class="text-text">{{ libelleJournal(ecritureDetail.journal_id) }}</dd>
+            </div>
+            <div>
+              <dt class="text-text-muted">Pièce</dt>
+              <dd class="text-text">{{ ecritureDetail.reference_piece ?? "—" }}</dd>
+            </div>
+            <div>
+              <dt class="text-text-muted">Statut</dt>
+              <dd class="text-text">{{ ecritureDetail.statut === "validee" ? "Validée" : "Brouillon" }}</dd>
+            </div>
+          </dl>
+
+          <div class="mt-4 overflow-x-auto rounded-lg border border-border">
+            <table class="w-full text-sm">
+              <thead class="bg-surface-muted text-left text-text-muted">
+                <tr>
+                  <th class="px-3 py-2">Compte</th>
+                  <th class="px-3 py-2">Libellé</th>
+                  <th class="px-3 py-2">Lettrage</th>
+                  <th class="px-3 py-2 text-right">Débit</th>
+                  <th class="px-3 py-2 text-right">Crédit</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="l in ecritureDetail.lignes" :key="l.id" class="border-t border-border">
+                  <td class="px-3 py-2 text-text">{{ libelleCompte(l.compte_id) }}</td>
+                  <td class="px-3 py-2 text-text-muted">{{ l.libelle ?? "—" }}</td>
+                  <td class="px-3 py-2 text-text-muted">{{ l.code_lettrage ?? "—" }}</td>
+                  <td class="px-3 py-2 text-right text-text">{{ Number(l.debit) ? formaterMontant(l.debit) : "" }}</td>
+                  <td class="px-3 py-2 text-right text-text">{{ Number(l.credit) ? formaterMontant(l.credit) : "" }}</td>
+                </tr>
+              </tbody>
+              <tfoot class="border-t border-border bg-surface-muted font-medium">
+                <tr>
+                  <td class="px-3 py-2 text-text" colspan="3">Total</td>
+                  <td class="px-3 py-2 text-right text-text">{{ formaterMontant(String(totalDebitDetail)) }}</td>
+                  <td class="px-3 py-2 text-right text-text">{{ formaterMontant(String(totalCreditDetail)) }}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+
+          <div class="mt-4 flex justify-end gap-2">
+            <button
+              v-if="ecritureDetail.statut === 'brouillon' && aPermission('ecriture.creer')"
+              type="button"
+              class="rounded-md bg-primary px-3 py-2 text-sm font-medium text-white"
+              @click="modifierDepuisDetail"
+            >
+              Modifier le brouillon
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-border px-3 py-2 text-sm text-text hover:bg-surface-muted"
+              @click="fermerDetail"
+            >
+              Fermer
+            </button>
+          </div>
+        </template>
+        <p v-else class="text-sm text-danger">Impossible de charger cette écriture.</p>
+      </div>
+    </div>
   </div>
 </template>
