@@ -290,6 +290,8 @@ class LigneGrandLivreGeneralLecture(BaseModel):
     credit: Decimal
     solde_progressif: Decimal
     code_lettrage: str | None
+    code_tiers: str | None = None
+    nom_tiers: str | None = None
 
 
 class CompteGrandLivreLecture(BaseModel):

@@ -42,6 +42,8 @@ class LigneGrandLivreGeneral:
     credit: Decimal
     solde_progressif: Decimal  # débit − crédit cumulé : positif = débiteur
     code_lettrage: str | None
+    code_tiers: str | None = None
+    nom_tiers: str | None = None
 
 
 @dataclass
@@ -95,6 +97,8 @@ def construire_grand_livre(
         debit,
         credit,
         code_lettrage,
+        code_tiers,
+        nom_tiers,
     ) in lignes_brutes:
         if courant is None or courant.compte_id != compte_id:
             anterieur = anterieurs.get(compte_id, ZERO)
@@ -117,6 +121,8 @@ def construire_grand_livre(
                 credit=credit,
                 solde_progressif=cumul,
                 code_lettrage=code_lettrage,
+                code_tiers=code_tiers,
+                nom_tiers=nom_tiers,
             )
         )
         courant.total_debit += debit
@@ -142,6 +148,8 @@ class ServiceGrandLivre:
         compte_debut: str | None = None,
         compte_fin: str | None = None,
         journal_id: uuid.UUID | None = None,
+        lettrage: str | None = None,
+        recherche: str | None = None,
     ) -> GrandLivreGeneral:
         exercice = self.exercices.obtenir(exercice_id)
         if exercice is None:
@@ -155,8 +163,15 @@ class ServiceGrandLivre:
         compte_fin = compte_fin.strip() if compte_fin else None
         filtres = dict(compte_debut=compte_debut, compte_fin=compte_fin, journal_id=journal_id)
 
+        if lettrage not in (None, "", "tous", "lettrees", "non_lettrees"):
+            raise ValidationMetier("Filtre de lettrage invalide.")
         lignes = self.reporting.lignes_grand_livre_general(
-            exercice_id, date_debut=debut, date_fin=fin, **filtres
+            exercice_id,
+            date_debut=debut,
+            date_fin=fin,
+            lettrage=lettrage or None,
+            recherche=recherche,
+            **filtres,
         )
         anterieurs = (
             self.reporting.soldes_anterieurs_grand_livre(exercice_id, avant=debut, **filtres)
@@ -175,6 +190,7 @@ ENTETES_EXPORT = [
     "Date",
     "N° de pièce",
     "Libellé",
+    "Tiers",
     "Débit",
     "Crédit",
     "Solde débit",
@@ -201,16 +217,16 @@ def exporter_grand_livre(
     for compte in grand_livre.comptes:
         if compte.solde_anterieur != 0:
             sd, sc = _solde_en_colonnes(compte.solde_anterieur)
-            lignes.append([compte.numero, compte.libelle, "", "", "", "Solde antérieur", "", "", sd, sc, ""])
+            lignes.append([compte.numero, compte.libelle, "", "", "", "Solde antérieur", "", "", "", sd, sc, ""])
         for l in compte.lignes:
             sd, sc = _solde_en_colonnes(l.solde_progressif)
             lignes.append(
                 [compte.numero, compte.libelle, l.code_journal, l.date_ecriture, l.numero_piece or "",
-                 l.libelle, l.debit, l.credit, sd, sc, l.code_lettrage or ""]
+                 l.libelle, l.nom_tiers or "", l.debit, l.credit, sd, sc, l.code_lettrage or ""]
             )
         sd, sc = _solde_en_colonnes(compte.solde_final)
         lignes.append(
-            ["", f"Total compte {compte.numero}", "", "", "", "", compte.total_debit, compte.total_credit, sd, sc, ""]
+            ["", f"Total compte {compte.numero}", "", "", "", "", "", compte.total_debit, compte.total_credit, sd, sc, ""]
         )
         indices_totaux.append(len(lignes))
 
@@ -220,7 +236,7 @@ def exporter_grand_livre(
     ecrire_ligne_totaux(
         feuille,
         ligne=3 + len(lignes) + 2,
-        valeurs=["", "Total général", "", "", "", "", grand_livre.total_debit, grand_livre.total_credit],
+        valeurs=["", "Total général", "", "", "", "", "", grand_livre.total_debit, grand_livre.total_credit],
     )
     feuille.column_dimensions["B"].width = 38
     feuille.column_dimensions["F"].width = 40

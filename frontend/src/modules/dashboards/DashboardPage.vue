@@ -39,6 +39,37 @@ const dateFin = ref<string | null>(null);
 
 const { data: tb, isLoading, isError } = useTableauBord(entrepriseId, exerciceChoisi, dateDebut, dateFin);
 
+// --- Accès rapides (bas de page) : un clic = la bonne page, l'exercice actif
+// étant déjà celui de toute l'application. -----------------------------------
+
+interface AccesRapide {
+  libelle: string;
+  description: string;
+  to: { name: string; query?: Record<string, string> };
+  icone: "balance" | "livre" | "echeance";
+}
+
+const accesRapides: AccesRapide[] = [
+  {
+    libelle: "Balance générale",
+    description: "Soldes de tous les comptes",
+    to: { name: "dashboards.balance-generale" },
+    icone: "balance",
+  },
+  {
+    libelle: "Voir le grand livre",
+    description: "Mouvements compte par compte",
+    to: { name: "dashboards.grand-livre" },
+    icone: "livre",
+  },
+  {
+    libelle: "Balance âgée",
+    description: "Créances clients par ancienneté",
+    to: { name: "dashboards.reporting", query: { onglet: "balance-agee", type: "client" } },
+    icone: "echeance",
+  },
+];
+
 // --- Formatage ---------------------------------------------------------------
 
 const nf1 = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
@@ -527,6 +558,39 @@ const detailPassif = computed(() => {
           </div>
         </div>
       </details>
+
+      <!-- 6. Accès rapides -->
+      <section aria-label="Accès rapides" class="grid gap-3 sm:grid-cols-3">
+        <router-link
+          v-for="a in accesRapides"
+          :key="a.libelle"
+          :to="a.to"
+          class="group flex items-center gap-3 rounded-xl border border-border bg-surface p-4 transition hover:border-primary/40 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <template v-if="a.icone === 'balance'">
+                <path d="M12 4v16M6 20h12" />
+                <path d="M4 8h16" />
+                <path d="M6 8l-3 6a3 3 0 0 0 6 0L6 8zM18 8l-3 6a3 3 0 0 0 6 0l-3-6z" />
+              </template>
+              <template v-else-if="a.icone === 'livre'">
+                <path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3V4z" />
+                <path d="M5 17a3 3 0 0 1 3-3h11" />
+              </template>
+              <template v-else>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </template>
+            </svg>
+          </span>
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-semibold text-text">{{ a.libelle }}</span>
+            <span class="block truncate text-xs text-text-muted">{{ a.description }}</span>
+          </span>
+          <span class="text-text-muted transition group-hover:translate-x-0.5 group-hover:text-primary" aria-hidden="true">→</span>
+        </router-link>
+      </section>
     </template>
   </div>
 

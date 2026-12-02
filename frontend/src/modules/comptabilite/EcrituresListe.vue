@@ -48,7 +48,11 @@ const { data: ecrituresExercice, isLoading } = useListeEcritures(
 
 const journalSelectionne = computed(() => (journaux.value ?? []).find((j) => j.id === filtres.journalId) ?? null);
 const { data: periodes } = usePeriodesExercice(entrepriseId, exerciceId);
-const aDesMois = computed(() => (periodes.value ?? []).length > 0);
+// Le journal des à-nouveaux est HORS mois de travail (voir le backend) : ses
+// écritures, datées du premier jour de l'exercice, s'affichent directement,
+// sans passer par la liste des mois.
+const estJournalANouveaux = computed(() => journalSelectionne.value?.type_journal === "a_nouveaux");
+const aDesMois = computed(() => (periodes.value ?? []).length > 0 && !estJournalANouveaux.value);
 const moisChoisiId = ref<string | null>(null);
 const moisChoisi = computed(() => (periodes.value ?? []).find((p) => p.id === moisChoisiId.value) ?? null);
 // Changer de journal ou d'exercice repart de la liste des mois.
@@ -312,7 +316,7 @@ const totalCreditDetail = computed(() =>
         </button>
       </div>
     </div>
-    <p v-else-if="journalSelectionne && !aDesMois && exercice" class="text-xs text-text-muted">
+    <p v-else-if="journalSelectionne && !aDesMois && !estJournalANouveaux && exercice" class="text-xs text-text-muted">
       Aucun mois de travail défini pour cet exercice : crée-les depuis « Nouvelle écriture » ou la liste des exercices.
     </p>
 

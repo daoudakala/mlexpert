@@ -23,6 +23,8 @@ from app.modules.tresorerie.schemas import (
     AnnulationRapprochementDemande,
     CompteBancaireCreation,
     CompteBancaireLecture,
+    CompteBancaireMiseAJour,
+    CompteBancaireResume,
     LigneReleveLecture,
     RapprochementDemande,
     RapprochementReponse,
@@ -86,19 +88,58 @@ def creer_compte_bancaire(
 
 @router.get(
     "/entreprises/{entreprise_id}/comptes-bancaires",
-    response_model=list[CompteBancaireLecture],
+    response_model=list[CompteBancaireResume],
 )
 def lister_comptes_bancaires(
     entreprise_id: uuid.UUID,
     actifs_seulement: bool = True,
     contexte: ContexteEntreprise = Depends(exiger_permission("compte_bancaire.consulter")),
     db: Session = Depends(get_db),
-) -> list[CompteBancaireLecture]:
+) -> list[CompteBancaireResume]:
+    """Vue unique : chaque compte de banque (52x) ou de caisse (57x) du plan
+    comptable apparaît automatiquement, avec son solde actuel."""
     service = ServiceTresorerie(db, contexte.entreprise_id)
-    return [
-        CompteBancaireLecture.model_validate(c)
-        for c in service.lister_comptes_bancaires(actifs_seulement=actifs_seulement)
-    ]
+    resume = service.lister_resume(
+        auteur_id=contexte.utilisateur_id, actifs_seulement=actifs_seulement
+    )
+    db.commit()  # la synchronisation avec le plan peut avoir créé des comptes
+    return [CompteBancaireResume.model_validate(ligne) for ligne in resume]
+
+
+@router.patch(
+    "/entreprises/{entreprise_id}/comptes-bancaires/{compte_bancaire_id}",
+    response_model=CompteBancaireLecture,
+)
+def modifier_compte_bancaire(
+    entreprise_id: uuid.UUID,
+    compte_bancaire_id: uuid.UUID,
+    donnees: CompteBancaireMiseAJour,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte_bancaire.creer")),
+    db: Session = Depends(get_db),
+) -> CompteBancaireLecture:
+    service = ServiceTresorerie(db, contexte.entreprise_id)
+    compte_bancaire = service.modifier_compte_bancaire(
+        compte_bancaire_id,
+        auteur_id=contexte.utilisateur_id,
+        champs=donnees.model_dump(exclude_unset=True),
+    )
+    db.commit()
+    return CompteBancaireLecture.model_validate(compte_bancaire)
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/comptes-bancaires/{compte_bancaire_id}/reactiver",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def reactiver_compte_bancaire(
+    entreprise_id: uuid.UUID,
+    compte_bancaire_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte_bancaire.archiver")),
+    db: Session = Depends(get_db),
+) -> None:
+    service = ServiceTresorerie(db, contexte.entreprise_id)
+    service.reactiver_compte_bancaire(compte_bancaire_id, auteur_id=contexte.utilisateur_id)
+    db.commit()
 
 
 @router.get(

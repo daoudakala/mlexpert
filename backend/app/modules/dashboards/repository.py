@@ -18,7 +18,7 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.comptabilite.models import (
@@ -198,7 +198,9 @@ class RepositoryReporting:
         )
         return list(self.db.execute(requete).all())
 
-    def _filtre_comptes_journal(self, requete, *, compte_debut, compte_fin, journal_id):
+    def _filtre_comptes_journal(
+        self, requete, *, compte_debut, compte_fin, journal_id, lettrage=None, recherche=None
+    ):
         """Filtres communs au grand livre général : plage de numéros de
         compte (bornes incluses ; `compte_fin` couvre aussi les comptes dont
         le numéro commence par elle, ex. « 41 » inclut 411000) et journal."""
@@ -208,6 +210,22 @@ class RepositoryReporting:
             requete = requete.where(Compte.numero <= compte_fin + "~")
         if journal_id is not None:
             requete = requete.where(Ecriture.journal_id == journal_id)
+        if lettrage == "lettrees":
+            requete = requete.where(LigneEcriture.code_lettrage.is_not(None))
+        elif lettrage == "non_lettrees":
+            requete = requete.where(LigneEcriture.code_lettrage.is_(None))
+        if recherche and recherche.strip():
+            motif = f"%{recherche.strip()}%"
+            requete = requete.where(
+                or_(
+                    LigneEcriture.libelle.ilike(motif),
+                    Ecriture.libelle.ilike(motif),
+                    Ecriture.numero.ilike(motif),
+                    Tiers.code.ilike(motif),
+                    Tiers.raison_sociale.ilike(motif),
+                    LigneEcriture.code_lettrage.ilike(motif),
+                )
+            )
         return requete
 
     def lignes_grand_livre_general(
@@ -219,10 +237,13 @@ class RepositoryReporting:
         compte_debut: str | None = None,
         compte_fin: str | None = None,
         journal_id: uuid.UUID | None = None,
+        lettrage: str | None = None,
+        recherche: str | None = None,
     ) -> list[tuple]:
         """(compte_id, numero_compte, libelle_compte, ligne_id, ecriture_id,
         date_ecriture, code_journal, numero_ecriture, libelle_ligne,
-        libelle_ecriture, debit, credit, code_lettrage) de toutes les lignes
+        libelle_ecriture, debit, credit, code_lettrage, code_tiers,
+        nom_tiers) de toutes les lignes
         de la période, triées par compte puis par date ; écritures validées
         uniquement, TOUS journaux (le report à nouveau y figure aussi)."""
         requete = (
@@ -240,11 +261,14 @@ class RepositoryReporting:
                 LigneEcriture.debit,
                 LigneEcriture.credit,
                 LigneEcriture.code_lettrage,
+                Tiers.code,
+                Tiers.raison_sociale,
             )
             .select_from(LigneEcriture)
             .join(Ecriture, LigneEcriture.ecriture_id == Ecriture.id)
             .join(Journal, Ecriture.journal_id == Journal.id)
             .join(Compte, LigneEcriture.compte_id == Compte.id)
+            .outerjoin(Tiers, LigneEcriture.tiers_id == Tiers.id)
             .where(
                 Ecriture.entreprise_id == self.entreprise_id,
                 Ecriture.exercice_id == exercice_id,
@@ -255,7 +279,12 @@ class RepositoryReporting:
             .order_by(Compte.numero, Ecriture.date_ecriture, Ecriture.numero, LigneEcriture.id)
         )
         requete = self._filtre_comptes_journal(
-            requete, compte_debut=compte_debut, compte_fin=compte_fin, journal_id=journal_id
+            requete,
+            compte_debut=compte_debut,
+            compte_fin=compte_fin,
+            journal_id=journal_id,
+            lettrage=lettrage,
+            recherche=recherche,
         )
         return list(self.db.execute(requete).all())
 

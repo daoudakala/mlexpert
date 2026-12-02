@@ -393,6 +393,8 @@ def lire_grand_livre_general(
     compte_debut: str | None = None,
     compte_fin: str | None = None,
     journal_id: uuid.UUID | None = None,
+    lettrage: str | None = None,
+    recherche: str | None = None,
     contexte: ContexteEntreprise = Depends(exiger_permission("dashboard.consulter")),
     db: Session = Depends(get_db),
 ) -> GrandLivreGeneralLecture:
@@ -407,6 +409,8 @@ def lire_grand_livre_general(
             compte_debut=compte_debut,
             compte_fin=compte_fin,
             journal_id=journal_id,
+            lettrage=lettrage,
+            recherche=recherche,
         )
     )
 
@@ -420,6 +424,8 @@ def exporter_grand_livre_general(
     compte_debut: str | None = None,
     compte_fin: str | None = None,
     journal_id: uuid.UUID | None = None,
+    lettrage: str | None = None,
+    recherche: str | None = None,
     contexte: ContexteEntreprise = Depends(exiger_permission("dashboard.consulter")),
     db: Session = Depends(get_db),
 ) -> Response:
@@ -437,6 +443,8 @@ def exporter_grand_livre_general(
         compte_debut=compte_debut,
         compte_fin=compte_fin,
         journal_id=journal_id,
+        lettrage=lettrage,
+        recherche=recherche,
     )
     contenu = exporter_grand_livre(entreprise=entreprise, exercice=exercice, grand_livre=grand_livre)
     nom_fichier = f"grand_livre_{grand_livre.date_fin:%Y%m%d}.xlsx"

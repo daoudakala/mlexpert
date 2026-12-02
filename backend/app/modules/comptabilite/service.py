@@ -1561,12 +1561,34 @@ class ServiceComptabilite:
         finally:
             self._ran_interne = False
 
+    def _journal_a_nouveaux(self, *, creer: bool = True) -> Journal | None:
+        """Le journal des à-nouveaux de l'entreprise : UN SEUL, identifié par son
+        TYPE (`a_nouveaux`) et non par son seul code — une entreprise dont le
+        journal par défaut avait un autre code ne se retrouve plus avec un
+        second journal créé à côté. S'il y en a plusieurs (anciennes données),
+        on prend celui de code « AN », sinon le premier. Créé à la demande
+        (code « AN », libellé « À nouveau ») s'il n'existe pas."""
+        candidats = [j for j in self.journaux.lister() if j.type_journal == TypeJournal.A_NOUVEAUX.value]
+        if candidats:
+            candidats.sort(key=lambda j: (j.code != self.CODE_JOURNAL_A_NOUVEAUX, j.code))
+            return candidats[0]
+        if not creer:
+            return None
+        journal = Journal(
+            code=self.CODE_JOURNAL_A_NOUVEAUX,
+            libelle="À nouveau",
+            type_journal=TypeJournal.A_NOUVEAUX.value,
+            est_defaut=True,
+        )
+        self.journaux.ajouter(journal)
+        return journal
+
     def _generer_a_nouveaux(
         self, exercice_id: uuid.UUID, *, auteur_id: uuid.UUID, regenerer: bool, motif: str
     ) -> Ecriture:
         """Crée et valide une écriture qui reporte, compte par compte, le
         solde de clôture des comptes de bilan de l'exercice précédent vers
-        l'exercice `exercice_id` — dans un journal dédié ('AN'), créé à la
+        l'exercice `exercice_id` — dans le journal des à-nouveaux (« AN »), créé à la
         demande s'il n'existe pas encore.
 
         Refuse si l'exercice précédent n'est pas défini ou pas clôturé
@@ -1590,15 +1612,7 @@ class ServiceComptabilite:
                 "L'exercice précédent doit être clôturé avant de générer les à-nouveaux."
             )
 
-        journal = self.journaux.obtenir_par_code(self.CODE_JOURNAL_A_NOUVEAUX)
-        if journal is None:
-            journal = Journal(
-                code=self.CODE_JOURNAL_A_NOUVEAUX,
-                libelle="À-nouveaux",
-                type_journal=TypeJournal.A_NOUVEAUX.value,
-                est_defaut=True,
-            )
-            self.journaux.ajouter(journal)
+        journal = self._journal_a_nouveaux()
 
         deja_generees = self.ecritures.lister(journal_id=journal.id, exercice_id=exercice_id, limite=1)
         if deja_generees and not regenerer:
@@ -1746,6 +1760,8 @@ class ServiceComptabilite:
         elif suivant is not None and suivant.exercice_precedent_id is None:
             suivant.exercice_precedent_id = exercice.id
             self.db.flush()
+        if suivant is not None:
+            self._assurer_mois_de_travail(suivant, auteur_id=auteur_id)
 
         resultat = ResultatCloture(exercice=exercice, exercice_suivant=suivant)
         if not generer_a_nouveaux:
@@ -1755,7 +1771,7 @@ class ServiceComptabilite:
                 "Aucun exercice suivant : crée-le, puis génère les à-nouveaux depuis la liste des exercices."
             )
             return resultat
-        journal = self.journaux.obtenir_par_code(self.CODE_JOURNAL_A_NOUVEAUX)
+        journal = self._journal_a_nouveaux(creer=False)
         if journal is not None and self.ecritures.lister(
             journal_id=journal.id, exercice_id=suivant.id, limite=1
         ):
@@ -1822,6 +1838,15 @@ class ServiceComptabilite:
             valeurs_apres={"date_debut": str(debut), "date_fin": str(fin)},
         )
         return suivant
+
+    def _assurer_mois_de_travail(self, exercice: Exercice, *, auteur_id: uuid.UUID) -> None:
+        """Crée les mois de travail manquants (idempotent) : un exercice
+        suivant, créé à la main ou automatiquement, a toujours ses 12 mois."""
+        from app.modules.exercices.service import ServiceExercices  # import local : évite un cycle
+
+        ServiceExercices(self.db, self.entreprise_id).generer_periodes_mensuelles(
+            exercice.id, auteur_id=auteur_id
+        )
 
     # --- Écritures : validation, immuabilité, extourne ----------------------
 

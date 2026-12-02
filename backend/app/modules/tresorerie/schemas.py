@@ -46,6 +46,25 @@ class CompteBancaireLecture(BaseModel):
     cree_le: datetime
 
 
+class CompteBancaireMiseAJour(BaseModel):
+    libelle: str | None = Field(default=None, min_length=2, max_length=150)
+    banque: str | None = Field(default=None, max_length=150)
+    numero_compte: str | None = Field(default=None, max_length=50)
+    iban: str | None = Field(default=None, max_length=50)
+    solde_initial: Decimal | None = None
+
+
+class CompteBancaireResume(CompteBancaireLecture):
+    """Ligne de la vue unique « Comptes bancaires » : le compte + son solde
+    comptable actuel et la date du dernier rapprochement."""
+
+    numero_compte_comptable: str | None = None
+    journal_code: str | None = None
+    type_compte: str = "banque"  # banque | caisse
+    solde_actuel: Decimal = Decimal("0")
+    dernier_rapprochement: date | None = None
+
+
 class LigneReleveSaisie(BaseModel):
     date_operation: date
     libelle: str = Field(min_length=1, max_length=255)

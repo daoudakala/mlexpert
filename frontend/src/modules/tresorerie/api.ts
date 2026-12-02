@@ -15,6 +15,8 @@ import type {
   AnnulationRapprochementDemande,
   CompteBancaire,
   CompteBancaireCreation,
+  CompteBancaireMiseAJour,
+  CompteBancaireResume,
   LigneReleveLecture,
   RapprochementDemande,
   RapprochementReponse,
@@ -37,7 +39,7 @@ export function useListeComptesBancaires(
   return useQuery({
     queryKey: computed(() => ["comptes-bancaires", entrepriseId.value, actifsSeulement.value]),
     queryFn: async () => {
-      const { data } = await apiClient.get<CompteBancaire[]>(
+      const { data } = await apiClient.get<CompteBancaireResume[]>(
         `${racine(entrepriseId)}/comptes-bancaires`,
         { params: { actifs_seulement: actifsSeulement.value } },
       );
@@ -125,7 +127,31 @@ export function useMutationsComptesBancaires(entrepriseId: Ref<string | null | u
     },
   });
 
-  return { creer, desactiver };
+  const reactiver = useMutation({
+    mutationFn: async (id: string) => {
+      await apiClient.post(`${racine(entrepriseId)}/comptes-bancaires/${id}/reactiver`);
+    },
+    onSuccess: () => {
+      invalider();
+      invaliderDetail();
+    },
+  });
+
+  const modifier = useMutation({
+    mutationFn: async ({ id, donnees }: { id: string; donnees: CompteBancaireMiseAJour }) => {
+      const { data } = await apiClient.patch<CompteBancaire>(
+        `${racine(entrepriseId)}/comptes-bancaires/${id}`,
+        donnees,
+      );
+      return data;
+    },
+    onSuccess: () => {
+      invalider();
+      invaliderDetail();
+    },
+  });
+
+  return { creer, desactiver, reactiver, modifier };
 }
 
 // --- Relevés bancaires -------------------------------------------------------

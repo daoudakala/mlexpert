@@ -31,10 +31,20 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import Conflit, RessourceIntrouvable, ValidationMetier
+from app.modules.comptabilite.models import (
+    Compte,
+    Ecriture,
+    Journal,
+    LigneEcriture,
+    StatutEcriture,
+    TypeJournal,
+)
 from app.modules.comptabilite.repository import RepositoryComptes, RepositoryJournaux, RepositoryLignesEcriture
+from app.modules.exercices.repository import RepositoryExercice
 from app.modules.journal_activite.models import TypeAction
 from app.modules.journal_activite.service import ServiceJournalActivite
 from app.modules.tresorerie.models import CompteBancaire, LigneReleve, ReleveBancaire
@@ -151,6 +161,259 @@ class ServiceTresorerie:
 
     def lister_comptes_bancaires(self, *, actifs_seulement: bool = True) -> list[CompteBancaire]:
         return self.comptes_bancaires.lister(actifs_seulement=actifs_seulement)
+
+    def reactiver_compte_bancaire(self, compte_bancaire_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
+        compte_bancaire = self._obtenir_compte_bancaire_ou_lever(compte_bancaire_id)
+        if compte_bancaire.actif:
+            raise ValidationMetier("Ce compte bancaire est déjà actif.")
+        compte_bancaire.actif = True
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="tresorerie",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="CompteBancaire",
+            objet_id=compte_bancaire.id,
+            description=f"Réactivation du compte bancaire '{compte_bancaire.libelle}'.",
+            valeurs_avant={"actif": False},
+            valeurs_apres={"actif": True},
+        )
+
+    def modifier_compte_bancaire(
+        self,
+        compte_bancaire_id: uuid.UUID,
+        *,
+        auteur_id: uuid.UUID,
+        champs: dict,
+    ) -> CompteBancaire:
+        """Modifie libellé, banque, n° de compte, IBAN, solde initial. Le
+        journal et le compte comptable ne changent pas (ils portent déjà
+        des écritures)."""
+        compte_bancaire = self._obtenir_compte_bancaire_ou_lever(compte_bancaire_id)
+        avant = {}
+        for cle in ("libelle", "banque", "numero_compte", "iban", "solde_initial"):
+            if cle in champs:
+                avant[cle] = str(getattr(compte_bancaire, cle))
+                setattr(compte_bancaire, cle, champs[cle])
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="tresorerie",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="CompteBancaire",
+            objet_id=compte_bancaire.id,
+            description=f"Modification du compte bancaire '{compte_bancaire.libelle}'.",
+            valeurs_avant=avant,
+            valeurs_apres={k: str(v) for k, v in champs.items()},
+        )
+        return compte_bancaire
+
+    # --- Vue unique : synchronisation avec le plan comptable --------------------
+
+    def synchroniser_depuis_plan(self, *, auteur_id: uuid.UUID) -> int:
+        """Rattache automatiquement à un compte bancaire chaque compte de
+        banque (52x) ou de caisse (57x) du plan qui n'en a pas encore. Aucun
+        paramétrage : le journal est retrouvé (ou créé) tout seul.
+
+        Un compte du catalogue global n'est retenu que s'il porte déjà des
+        écritures ; un compte propre à l'entreprise l'est toujours. Les
+        comptes « en-têtes » (qui ont des sous-comptes) sont ignorés.
+        Idempotent. Retourne le nombre de comptes bancaires créés."""
+        enfants = select(Compte.compte_parent_id).where(Compte.compte_parent_id.is_not(None))
+        avec_ecritures = (
+            select(LigneEcriture.compte_id)
+            .join(Ecriture, LigneEcriture.ecriture_id == Ecriture.id)
+            .where(Ecriture.entreprise_id == self.entreprise_id)
+        )
+        deja = select(CompteBancaire.compte_comptable_id).where(
+            CompteBancaire.entreprise_id == self.entreprise_id
+        )
+        requete = (
+            select(Compte)
+            .where(
+                Compte.classe == CLASSE_COMPTE_TRESORERIE,
+                Compte.actif.is_(True),
+                (Compte.numero.like("52%")) | (Compte.numero.like("57%")),
+                func.length(Compte.numero) >= 4,
+                Compte.id.not_in(enfants),
+                Compte.id.not_in(deja),
+                (Compte.entreprise_id == self.entreprise_id)
+                | (Compte.entreprise_id.is_(None) & Compte.id.in_(avec_ecritures)),
+            )
+            .order_by(Compte.numero)
+        )
+        manquants = list(self.db.scalars(requete).all())
+        crees = 0
+        for compte in manquants:
+            type_journal = (
+                TypeJournal.CAISSE.value if compte.numero.startswith("57") else TypeJournal.BANQUE.value
+            )
+            journal = self._journal_pour_compte(compte, type_journal)
+            self.comptes_bancaires.ajouter(
+                CompteBancaire(
+                    journal_id=journal.id,
+                    compte_comptable_id=compte.id,
+                    libelle=compte.libelle,
+                    solde_initial=Decimal("0"),
+                    actif=True,
+                )
+            )
+            crees += 1
+        if crees:
+            self.db.flush()
+            self.journal_activite.enregistrer(
+                module="tresorerie",
+                type_action=TypeAction.CREER,
+                utilisateur_id=auteur_id,
+                entreprise_id=self.entreprise_id,
+                type_objet="CompteBancaire",
+                description=f"Rattachement automatique de {crees} compte(s) de trésorerie du plan comptable.",
+                valeurs_apres={"nombre": crees},
+            )
+        return crees
+
+    def _journal_pour_compte(self, compte: Compte, type_journal: str) -> Journal:
+        """Journal de banque/caisse libre à associer à ce compte : celui qui
+        pointe déjà sur lui, sinon un journal du bon type sans compte
+        bancaire, sinon un nouveau journal."""
+        deja_pris = select(CompteBancaire.journal_id).where(
+            CompteBancaire.entreprise_id == self.entreprise_id
+        )
+        base = select(Journal).where(
+            Journal.entreprise_id == self.entreprise_id,
+            Journal.type_journal == type_journal,
+            Journal.id.not_in(deja_pris),
+        )
+        journal = self.db.scalars(
+            base.where(Journal.compte_tresorerie_id == compte.id).order_by(Journal.code)
+        ).first()
+        if journal is None:
+            journal = self.db.scalars(
+                base.where(Journal.compte_tresorerie_id.is_(None)).order_by(Journal.code)
+            ).first()
+            if journal is not None:
+                journal.compte_tresorerie_id = compte.id
+        if journal is not None:
+            return journal
+
+        prefixe = "CA" if type_journal == TypeJournal.CAISSE.value else "BQ"
+        codes = set(
+            self.db.scalars(select(Journal.code).where(Journal.entreprise_id == self.entreprise_id)).all()
+        )
+        rang = 1
+        while f"{prefixe}{rang}" in codes:
+            rang += 1
+        journal = Journal(
+            entreprise_id=self.entreprise_id,
+            code=f"{prefixe}{rang}",
+            libelle=compte.libelle,
+            type_journal=type_journal,
+            actif=True,
+            compte_tresorerie_id=compte.id,
+        )
+        self.db.add(journal)
+        self.db.flush()
+        return journal
+
+    def lister_resume(self, *, auteur_id: uuid.UUID, actifs_seulement: bool = True) -> list[dict]:
+        """La vue unique : synchronise puis renvoie chaque compte avec son
+        solde actuel (exercice en cours) et son dernier rapprochement."""
+        self.synchroniser_depuis_plan(auteur_id=auteur_id)
+        comptes_bancaires = self.comptes_bancaires.lister(actifs_seulement=actifs_seulement)
+        if not comptes_bancaires:
+            return []
+
+        compte_ids = [c.compte_comptable_id for c in comptes_bancaires]
+        exercice = self._exercice_courant()
+        soldes: dict[uuid.UUID, tuple[Decimal, int]] = {}
+        if exercice is not None:
+            requete = (
+                select(
+                    LigneEcriture.compte_id,
+                    func.coalesce(func.sum(LigneEcriture.debit - LigneEcriture.credit), 0),
+                    func.coalesce(
+                        func.sum(case((Journal.type_journal == TypeJournal.A_NOUVEAUX.value, 1), else_=0)),
+                        0,
+                    ),
+                )
+                .select_from(LigneEcriture)
+                .join(Ecriture, LigneEcriture.ecriture_id == Ecriture.id)
+                .join(Journal, Ecriture.journal_id == Journal.id)
+                .where(
+                    Ecriture.entreprise_id == self.entreprise_id,
+                    Ecriture.exercice_id == exercice.id,
+                    Ecriture.statut == StatutEcriture.VALIDEE.value,
+                    LigneEcriture.compte_id.in_(compte_ids),
+                )
+                .group_by(LigneEcriture.compte_id)
+            )
+            soldes = {cid: (total, nb_an) for cid, total, nb_an in self.db.execute(requete).all()}
+
+        rapprochements = dict(
+            self.db.execute(
+                select(ReleveBancaire.compte_bancaire_id, func.max(LigneReleve.date_operation))
+                .join(LigneReleve, LigneReleve.releve_id == ReleveBancaire.id)
+                .where(
+                    ReleveBancaire.entreprise_id == self.entreprise_id,
+                    LigneReleve.code_lettrage.is_not(None),
+                )
+                .group_by(ReleveBancaire.compte_bancaire_id)
+            ).all()
+        )
+        numeros = dict(
+            self.db.execute(select(Compte.id, Compte.numero).where(Compte.id.in_(compte_ids))).all()
+        )
+        codes = dict(
+            self.db.execute(
+                select(Journal.id, Journal.code).where(
+                    Journal.id.in_([c.journal_id for c in comptes_bancaires])
+                )
+            ).all()
+        )
+
+        resume: list[dict] = []
+        for cb in comptes_bancaires:
+            total, nb_an = soldes.get(cb.compte_comptable_id, (Decimal("0"), 0))
+            # Le solde initial ne compte que si l'exercice n'a pas déjà
+            # repris l'ouverture par une écriture d'à-nouveau.
+            solde = Decimal(total) + (cb.solde_initial if nb_an == 0 else Decimal("0"))
+            numero = numeros.get(cb.compte_comptable_id)
+            resume.append(
+                {
+                    "id": cb.id,
+                    "entreprise_id": cb.entreprise_id,
+                    "journal_id": cb.journal_id,
+                    "compte_comptable_id": cb.compte_comptable_id,
+                    "libelle": cb.libelle,
+                    "banque": cb.banque,
+                    "numero_compte": cb.numero_compte,
+                    "iban": cb.iban,
+                    "solde_initial": cb.solde_initial,
+                    "actif": cb.actif,
+                    "cree_le": cb.cree_le,
+                    "numero_compte_comptable": numero,
+                    "journal_code": codes.get(cb.journal_id),
+                    "type_compte": "caisse" if (numero or "").startswith("57") else "banque",
+                    "solde_actuel": solde,
+                    "dernier_rapprochement": rapprochements.get(cb.id),
+                }
+            )
+        return resume
+
+    def _exercice_courant(self):
+        """Exercice contenant la date du jour, à défaut le plus récent
+        commencé, à défaut le dernier."""
+        exercices = RepositoryExercice(self.db, self.entreprise_id).lister()
+        if not exercices:
+            return None
+        aujourd_hui = date.today()
+        for e in exercices:
+            if e.date_debut <= aujourd_hui <= e.date_fin:
+                return e
+        commences = [e for e in exercices if e.date_debut <= aujourd_hui]
+        return commences[-1] if commences else exercices[0]
 
     # --- Relevés bancaires -----------------------------------------------------
 

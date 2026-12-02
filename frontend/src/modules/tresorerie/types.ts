@@ -16,6 +16,23 @@ export interface CompteBancaire {
   cree_le: string;
 }
 
+/** Ligne de la vue unique « Comptes bancaires » (GET /comptes-bancaires). */
+export interface CompteBancaireResume extends CompteBancaire {
+  numero_compte_comptable: string | null;
+  journal_code: string | null;
+  type_compte: "banque" | "caisse";
+  solde_actuel: string;
+  dernier_rapprochement: string | null; // date ISO
+}
+
+export interface CompteBancaireMiseAJour {
+  libelle?: string;
+  banque?: string | null;
+  numero_compte?: string | null;
+  iban?: string | null;
+  solde_initial?: number;
+}
+
 export interface CompteBancaireCreation {
   libelle: string;
   banque?: string | null;

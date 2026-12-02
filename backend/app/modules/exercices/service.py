@@ -87,6 +87,8 @@ class ServiceExercices:
             description=f"Création de l'exercice {date_debut} → {date_fin}.",
             valeurs_apres={"date_debut": str(date_debut), "date_fin": str(date_fin)},
         )
+        # Les 12 mois de travail sont créés d'office : plus rien à configurer.
+        self.generer_periodes_mensuelles(exercice.id, auteur_id=auteur_id)
         return exercice
 
     def cloturer_exercice(self, exercice_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
