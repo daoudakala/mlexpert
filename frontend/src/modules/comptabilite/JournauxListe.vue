@@ -9,6 +9,7 @@ import { computed, reactive, ref } from "vue";
 import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { useJournaux, useMutationsJournaux } from "./api";
@@ -166,32 +167,32 @@ const creeUnCompte = computed(() => formulaire.type_journal === "banque" || form
     <BaseDataTable :colonnes="colonnes" :lignes="journaux ?? []" :chargement="isLoading" message-vide="Aucun journal.">
       <template #cell-compte_tresorerie_numero="{ valeur }">{{ valeur ?? "—" }}</template>
       <template #cell-actif="{ ligne }">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
           <StatutBadge :libelle="ligne.actif ? 'Actif' : 'Désactivé'" :tonalite="ligne.actif ? 'succes' : 'neutre'" />
-          <button
+          <BoutonAction
             v-if="ligne.actif && aPermission('journal.archiver')"
-            type="button"
-            class="text-xs text-danger hover:underline"
+            variante="danger"
+            icone="desactiver"
             @click="demanderDesactivation(ligne)"
           >
             Désactiver
-          </button>
-          <button
+          </BoutonAction>
+          <BoutonAction
             v-if="!ligne.actif && aPermission('journal.archiver')"
-            type="button"
-            class="text-xs text-primary hover:underline"
+            variante="primaire"
+            icone="reactiver"
             @click="reactiverJournal(ligne)"
           >
             Réactiver
-          </button>
-          <button
+          </BoutonAction>
+          <BoutonAction
             v-if="!ligne.est_defaut && aPermission('journal.archiver')"
-            type="button"
-            class="text-xs text-danger hover:underline"
+            variante="danger"
+            icone="supprimer"
             @click="demanderSuppression(ligne)"
           >
             Supprimer
-          </button>
+          </BoutonAction>
         </div>
       </template>
     </BaseDataTable>
