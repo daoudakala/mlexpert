@@ -23,7 +23,7 @@ import { computed, ref } from "vue";
 
 import { useAuth } from "@/core/auth/useAuth";
 import { formaterMontant } from "@/core/ui/formatage";
-import { libelleExercice as libelleExerciceActif, useExerciceActif } from "@/core/exercice/useExerciceActif";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import { useTableauBord } from "./api";
 import type { IndicateurComparatif } from "./types";
 
@@ -32,7 +32,7 @@ const peutVoir = computed(() => aPermission("dashboard.consulter"));
 // Sans la permission, aucune requête n'est émise (elles échoueraient en 403).
 const entrepriseId = computed(() => (peutVoir.value ? contexteActif.value?.entreprise.id : null));
 
-const { exerciceId: exerciceChoisi, exercice: exerciceActifObjet } = useExerciceActif();
+const { exerciceId: exerciceChoisi } = useExerciceActif();
 // Le tableau de bord porte toujours sur l'exercice entier.
 const dateDebut = ref<string | null>(null);
 const dateFin = ref<string | null>(null);
@@ -64,6 +64,12 @@ function enLettres(valeur: number): string {
     return `${nf1.format(n)} million${n >= 2 ? "s" : ""}`;
   }
   return fcfa(v);
+}
+
+/** « 2026-11-08 » -> « 08/11/2026 » (même format que le sélecteur d'exercice). */
+function dateFr(iso: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : (iso ?? "");
 }
 
 function pct(v: number): string {
@@ -299,6 +305,14 @@ const etapes = computed(() => {
   });
 });
 
+const syntheseCa = computed(() => {
+  if (ca.value <= 0) return "";
+  const sur100 = (resultatNet.value / ca.value) * 100;
+  return sur100 >= 0
+    ? `Sur 100 F facturés, ${nf1.format(sur100)} F restent en résultat net et ${nf1.format(100 - sur100)} F partent en charges.`
+    : `Sur 100 F facturés, les charges atteignent ${nf1.format(100 - sur100)} F : l'exercice est déficitaire de ${nf1.format(Math.abs(sur100))} F.`;
+});
+
 // --- Emplois / ressources -------------------------------------------------------------------
 
 interface Segment {
@@ -351,12 +365,9 @@ const detailPassif = computed(() => {
 <template>
   <div v-if="peutVoir" class="space-y-5">
     <!-- Contexte -->
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
-      <p v-if="tb">Du {{ tb.date_debut }} au {{ tb.date_fin }} — écritures validées uniquement</p>
-      <p v-if="exerciceActifObjet">
-        Exercice actif : <span class="font-medium text-text">{{ libelleExerciceActif(exerciceActifObjet) }}</span>
-      </p>
-    </div>
+    <p v-if="tb" class="text-xs text-text-muted">
+      Du {{ dateFr(tb.date_debut) }} au {{ dateFr(tb.date_fin) }} — écritures validées uniquement
+    </p>
 
     <p v-if="isLoading" class="text-sm text-text-muted">Chargement…</p>
     <div v-else-if="isError || !tb" class="rounded-lg border border-border bg-surface p-6 text-sm text-text-muted">
@@ -453,6 +464,7 @@ const detailPassif = computed(() => {
               </span>
             </li>
           </ul>
+          <p v-if="syntheseCa" class="mt-5 rounded-lg bg-surface-muted p-3 text-xs text-text-muted">{{ syntheseCa }}</p>
         </article>
 
         <article class="rounded-xl border border-border bg-surface p-5">
