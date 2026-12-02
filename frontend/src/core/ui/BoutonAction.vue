@@ -12,7 +12,10 @@
 import { computed } from "vue";
 
 type Variante = "danger" | "primaire" | "neutre";
-type Icone = "desactiver" | "reactiver" | "supprimer" | "modifier" | "voir" | "aucune";
+type Icone =
+  | "desactiver" | "reactiver" | "supprimer" | "modifier" | "voir"
+  | "cloturer" | "generer" | "telecharger" | "confirmer" | "fermer" | "retour" | "joindre"
+  | "aucune";
 
 const props = withDefaults(
   defineProps<{
@@ -78,6 +81,39 @@ const classesVariante = computed(() => {
       <template v-else-if="icone === 'voir'">
         <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" />
         <circle cx="12" cy="12" r="3" />
+      </template>
+      <!-- clôturer : cadenas -->
+      <template v-else-if="icone === 'cloturer'">
+        <rect x="5" y="11" width="14" height="9" rx="2" />
+        <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+      </template>
+      <!-- générer : plus dans un cercle -->
+      <template v-else-if="icone === 'generer'">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v8M8 12h8" />
+      </template>
+      <!-- télécharger : flèche vers le bas -->
+      <template v-else-if="icone === 'telecharger'">
+        <path d="M12 4v11" />
+        <path d="M7 11l5 5 5-5" />
+        <path d="M5 20h14" />
+      </template>
+      <!-- confirmer : coche -->
+      <template v-else-if="icone === 'confirmer'">
+        <path d="M5 12.5l4.5 4.5L19 7.5" />
+      </template>
+      <!-- fermer / ignorer / détacher : croix -->
+      <template v-else-if="icone === 'fermer'">
+        <path d="M6 6l12 12M18 6L6 18" />
+      </template>
+      <!-- retour : flèche vers la gauche -->
+      <template v-else-if="icone === 'retour'">
+        <path d="M19 12H5" />
+        <path d="M11 6l-6 6 6 6" />
+      </template>
+      <!-- joindre : trombone -->
+      <template v-else-if="icone === 'joindre'">
+        <path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7" />
       </template>
     </svg>
     <slot />

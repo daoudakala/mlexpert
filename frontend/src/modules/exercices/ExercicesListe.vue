@@ -12,6 +12,7 @@ import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import BaseFormulaire from "@/core/ui/BaseFormulaire.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { useExerciceActif } from "@/core/exercice/useExerciceActif";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 import { useMutationGenererANouveaux } from "@/modules/comptabilite/api";
 import { useExercices, useMutationsExercices } from "./api";
 import type { Exercice } from "./types";
@@ -164,31 +165,31 @@ function ouvrirPeriodes(e: Exercice): void {
             :libelle="valeur === 'ouvert' ? 'Ouvert' : 'Clôturé'"
             :tonalite="valeur === 'ouvert' ? 'succes' : 'neutre'"
           />
-          <div v-if="aPermission('exercice.valider') || aPermission('exercice.annuler')" class="flex gap-2">
-            <button
+          <div v-if="aPermission('exercice.valider') || aPermission('exercice.annuler')" class="flex flex-wrap gap-1.5">
+            <BoutonAction
               v-if="ligne.statut === 'ouvert' && aPermission('exercice.valider')"
-              type="button"
-              class="text-xs text-danger hover:underline"
+              variante="danger"
+              icone="cloturer"
               @click.stop="demanderCloture(ligne)"
             >
               Clôturer
-            </button>
-            <button
+            </BoutonAction>
+            <BoutonAction
               v-if="ligne.statut === 'cloture' && aPermission('exercice.annuler')"
-              type="button"
-              class="text-xs text-primary hover:underline"
+              variante="primaire"
+              icone="reactiver"
               @click.stop="reouvrirExercice(ligne)"
             >
               Rouvrir
-            </button>
-            <button
+            </BoutonAction>
+            <BoutonAction
               v-if="ligne.statut === 'ouvert' && aUnPrecedentCloture(ligne) && aPermission('ecriture.creer')"
-              type="button"
-              class="text-xs text-primary hover:underline"
+              variante="primaire"
+              icone="generer"
               @click.stop="genererANouveauxPour(ligne)"
             >
               Générer les à-nouveaux
-            </button>
+            </BoutonAction>
           </div>
         </div>
       </template>

@@ -8,6 +8,7 @@ import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { messageErreur } from "@/core/api/erreurs";
 import { formaterMontant } from "@/core/ui/formatage";
 import { libelleExercice, useExerciceActif } from "@/core/exercice/useExerciceActif";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 import {
   exporterJournalEcritures,
   useComptesEntreprise,
@@ -291,14 +292,9 @@ const totalCreditDetail = computed(() =>
         <p class="text-sm font-medium text-text">
           {{ journalSelectionne.libelle }} — {{ moisChoisi ? moisChoisi.libelle ?? moisChoisi.date_debut : "choisis un mois" }}
         </p>
-        <button
-          v-if="moisChoisi"
-          type="button"
-          class="text-sm text-primary hover:underline"
-          @click="moisChoisiId = null"
-        >
-          ← Tous les mois
-        </button>
+        <BoutonAction v-if="moisChoisi" variante="primaire" icone="retour" @click="moisChoisiId = null">
+          Tous les mois
+        </BoutonAction>
       </div>
       <div v-if="!moisChoisi" class="grid gap-2 sm:grid-cols-3 lg:grid-cols-4">
         <button

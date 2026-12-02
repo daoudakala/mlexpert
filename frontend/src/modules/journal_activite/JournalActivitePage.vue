@@ -11,6 +11,7 @@ import { computed, reactive, ref } from "vue";
 
 import { useAuth } from "@/core/auth/useAuth";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 import { useJournalActivite, type FiltresJournalActivite } from "./api";
 import type { EntreeJournalActivite } from "./types";
 
@@ -52,6 +53,24 @@ const colonnes: ColonneTable<EntreeJournalActivite>[] = [
   { cle: "description", libelle: "Description" },
 ];
 
+const ACTIONS: { valeur: string; libelle: string }[] = [
+  { valeur: "creer", libelle: "Création" },
+  { valeur: "modifier", libelle: "Modification" },
+  { valeur: "valider", libelle: "Validation" },
+  { valeur: "annuler", libelle: "Annulation" },
+  { valeur: "supprimer", libelle: "Suppression" },
+  { valeur: "archiver", libelle: "Archivage" },
+  { valeur: "exporter", libelle: "Export" },
+  { valeur: "administrer", libelle: "Administration" },
+  { valeur: "connexion", libelle: "Connexion" },
+  { valeur: "connexion_echouee", libelle: "Connexion échouée" },
+  { valeur: "deconnexion", libelle: "Déconnexion" },
+];
+
+function libelleAction(valeur: string): string {
+  return ACTIONS.find((a) => a.valeur === valeur)?.libelle ?? valeur;
+}
+
 function formaterDate(valeur: string): string {
   return new Date(valeur).toLocaleString("fr-FR");
 }
@@ -69,7 +88,7 @@ function nomAuteur(entree: EntreeJournalActivite): string {
 
 const entreeOuverte = ref<EntreeJournalActivite | null>(null);
 function ouvrirDetail(entree: EntreeJournalActivite): void {
-  if (!entree.valeurs_avant && !entree.valeurs_apres) return;
+  if (!entree.valeurs_avant && !entree.valeurs_apres && entree.type_objet !== "Ecriture") return;
   entreeOuverte.value = entree;
 }
 </script>
@@ -85,12 +104,14 @@ function ouvrirDetail(entree: EntreeJournalActivite): void {
         class="rounded-md border border-border px-3 py-2 text-sm text-text"
         @change="reinitialiserPagination"
       />
-      <input
+      <select
         v-model="filtres.typeAction"
-        placeholder="Action (ex: valider)"
         class="rounded-md border border-border px-3 py-2 text-sm text-text"
         @change="reinitialiserPagination"
-      />
+      >
+        <option :value="null">Toutes les actions</option>
+        <option v-for="a in ACTIONS" :key="a.valeur" :value="a.valeur">{{ a.libelle }}</option>
+      </select>
       <input
         v-model="filtres.typeObjet"
         placeholder="Type d'objet (ex: Ecriture)"
@@ -128,6 +149,7 @@ function ouvrirDetail(entree: EntreeJournalActivite): void {
     >
       <template #cell-survenu_le="{ valeur }">{{ formaterDate(valeur as string) }}</template>
       <template #cell-utilisateur_nom="{ ligne }">{{ nomAuteur(ligne) }}</template>
+      <template #cell-type_action="{ valeur }">{{ libelleAction(valeur as string) }}</template>
       <template #cell-type_objet="{ valeur }">{{ valeur ?? "—" }}</template>
       <template #cell-description="{ valeur }">{{ valeur ?? "—" }}</template>
     </BaseDataTable>
@@ -159,9 +181,16 @@ function ouvrirDetail(entree: EntreeJournalActivite): void {
             {{ nomAuteur(entreeOuverte) }}<span v-if="entreeOuverte.utilisateur_email"> — {{ entreeOuverte.utilisateur_email }}</span>
           </p>
         </div>
-        <button type="button" class="text-sm text-text-muted hover:underline" @click="entreeOuverte = null">
-          Fermer
-        </button>
+        <div class="flex items-center gap-3">
+          <router-link
+            v-if="entreeOuverte.type_objet === 'Ecriture' && entreeOuverte.objet_id"
+            :to="{ name: 'comptabilite.ecriture', params: { id: entreeOuverte.objet_id } }"
+            class="text-sm text-primary hover:underline"
+          >
+            Ouvrir l'écriture
+          </router-link>
+          <BoutonAction variante="neutre" icone="fermer" @click="entreeOuverte = null">Fermer</BoutonAction>
+        </div>
       </div>
       <div class="grid grid-cols-2 gap-4">
         <div v-if="entreeOuverte.valeurs_avant">

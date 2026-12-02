@@ -32,6 +32,7 @@ import { computed, reactive, ref } from "vue";
 import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import { formaterMontant } from "@/core/ui/formatage";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 import { exporterLettrage, useComptesEntreprise, useLignesLettrage, useMutationsLettrage } from "./api";
 import { useListeTiers } from "@/modules/tiers/api";
 import { proposerGroupesLettrage } from "./proposerGroupesLettrage";
@@ -275,13 +276,9 @@ async function delettrerGroupe(code: string): Promise<void> {
                 {{ p.lignes.map((l) => l.reference_piece || l.numero || "—").join(" + ") }}
                 <span class="text-text-muted">— {{ formaterMontant(p.montant) }}</span>
               </span>
-              <button
-                type="button"
-                class="text-sm text-primary hover:underline"
-                @click="selectionnerProposition(p.lignes)"
-              >
+              <BoutonAction variante="primaire" icone="confirmer" @click="selectionnerProposition(p.lignes)">
                 Sélectionner
-              </button>
+              </BoutonAction>
             </li>
           </ul>
         </div>
@@ -357,14 +354,14 @@ async function delettrerGroupe(code: string): Promise<void> {
         <div v-for="[code, lignes] in groupesLettres" :key="code" class="overflow-hidden rounded-lg border border-border">
           <div class="flex items-center justify-between bg-surface-muted px-3 py-2">
             <span class="text-sm font-medium text-text">Lettre {{ code }}</span>
-            <button
+            <BoutonAction
               v-if="aPermission('lettrage.annuler')"
-              type="button"
-              class="text-sm text-danger hover:underline"
+              variante="danger"
+              icone="desactiver"
               @click="delettrerGroupe(code)"
             >
               Annuler ce lettrage
-            </button>
+            </BoutonAction>
           </div>
           <table class="w-full text-sm">
             <tbody class="divide-y divide-border">

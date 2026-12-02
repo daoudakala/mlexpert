@@ -49,6 +49,7 @@ import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import { formaterMontant } from "@/core/ui/formatage";
 import MontantInput from "@/core/ui/MontantInput.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -817,31 +818,31 @@ async function telechargerPiece(piece: NonNullable<typeof piecesJustificatives.v
     <div v-if="enEdition && ecritureExistante" class="space-y-4 rounded-lg border border-border bg-surface p-6">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold text-text">Pièces justificatives</h2>
-        <button
+        <BoutonAction
           v-if="aPermission('document.creer')"
-          type="button"
-          class="text-sm text-primary hover:underline"
+          variante="primaire"
+          icone="joindre"
           @click="piecesOuvert = !piecesOuvert"
         >
           Rattacher une pièce
-        </button>
+        </BoutonAction>
       </div>
 
       <ul v-if="piecesJustificatives && piecesJustificatives.length > 0" class="divide-y divide-border text-sm">
         <li v-for="p in piecesJustificatives" :key="p.id" class="flex items-center justify-between py-2">
           <span class="text-text">{{ p.nom_fichier }}</span>
           <div class="flex items-center gap-3">
-            <button type="button" class="text-primary hover:underline" @click="telechargerPiece(p)">
+            <BoutonAction variante="primaire" icone="telecharger" @click="telechargerPiece(p)">
               Télécharger
-            </button>
-            <button
+            </BoutonAction>
+            <BoutonAction
               v-if="aPermission('document.modifier')"
-              type="button"
-              class="text-text-muted hover:underline"
+              variante="neutre"
+              icone="fermer"
               @click="detacherPiece(p.id)"
             >
               Détacher
-            </button>
+            </BoutonAction>
           </div>
         </li>
       </ul>

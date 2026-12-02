@@ -11,6 +11,7 @@ import { messageErreur } from "@/core/api/erreurs";
 import { formaterMontant } from "@/core/ui/formatage";
 import MontantInput from "@/core/ui/MontantInput.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
+import BoutonAction from "@/core/ui/BoutonAction.vue";
 import {
   useImmobilisation,
   useLignesAmortissement,
@@ -186,14 +187,14 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
     <div class="space-y-4 rounded-lg border border-border bg-surface p-6">
       <div class="flex items-center justify-between">
         <h2 class="text-base font-semibold text-text">Informations</h2>
-        <button
+        <BoutonAction
           v-if="aPermission('immobilisation.modifier') && !editionOuverte"
-          type="button"
-          class="text-sm text-primary hover:underline"
+          variante="primaire"
+          icone="modifier"
           @click="editionOuverte = true"
         >
           Modifier
-        </button>
+        </BoutonAction>
       </div>
 
       <form v-if="editionOuverte" class="space-y-4" @submit.prevent="enregistrerEdition">
@@ -313,22 +314,22 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
                 />
               </td>
               <td class="px-3 py-2">
-                <button
+                <BoutonAction
                   v-if="l.statut === 'prevu' && aPermission('immobilisation.valider') && ligneEnEcriture !== l.id"
-                  type="button"
-                  class="text-xs text-primary hover:underline"
+                  variante="primaire"
+                  icone="generer"
                   @click="ligneEnEcriture = l.id"
                 >
                   Générer l'écriture
-                </button>
+                </BoutonAction>
                 <div v-else-if="ligneEnEcriture === l.id" class="flex items-center gap-1">
                   <select v-model="journalEcriture" class="rounded-md border border-border px-1 py-1 text-xs text-text">
                     <option value="" disabled>— Journal —</option>
                     <option v-for="j in journaux" :key="j.id" :value="j.id">{{ j.code }}</option>
                   </select>
-                  <button type="button" :disabled="!journalEcriture" class="text-xs text-primary hover:underline" @click="genererEcriture(l.id)">
+                  <BoutonAction variante="primaire" icone="confirmer" :disabled="!journalEcriture" @click="genererEcriture(l.id)">
                     OK
-                  </button>
+                  </BoutonAction>
                 </div>
               </td>
             </tr>
