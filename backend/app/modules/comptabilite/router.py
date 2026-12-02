@@ -16,6 +16,7 @@ la désactivation, `valider` pour la validation d'une écriture et
 `annuler` pour son extourne (cahier, section 6).
 """
 
+import logging
 import uuid
 from datetime import date
 
@@ -782,17 +783,24 @@ def lire_ecriture(
     validee_par: str | None = None
     validee_le = None
     if ecriture.statut == "validee":
-        validation = service.journal_activite.derniere_action_par_objets(
-            "Ecriture", "valider", [ecriture_id]
-        ).get(ecriture_id)
-        if validation is not None:
-            validee_le = validation.survenu_le
-            if validation.utilisateur_nom:
-                validee_par = f"{validation.utilisateur_prenom} {validation.utilisateur_nom}".strip()
-            elif validation.utilisateur_id is None:
-                validee_par = "Système"
-            else:
-                validee_par = "Compte supprimé"
+        # « Validée par / le » est une information de confort : si le journal
+        # d'activité est indisponible (ou pas encore déployé), la consultation
+        # de l'écriture ne doit jamais échouer pour autant.
+        try:
+            validation = service.journal_activite.derniere_action_par_objets(
+                "Ecriture", "valider", [ecriture_id]
+            ).get(ecriture_id)
+            if validation is not None:
+                validee_le = validation.survenu_le
+                if validation.utilisateur_nom:
+                    validee_par = f"{validation.utilisateur_prenom} {validation.utilisateur_nom}".strip()
+                elif validation.utilisateur_id is None:
+                    validee_par = "Système"
+                else:
+                    validee_par = "Compte supprimé"
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Lecture de la validation impossible")
+            db.rollback()
     return EcritureAvecLignes.model_validate(
         {
             **EcritureLecture.model_validate(ecriture).model_dump(),
