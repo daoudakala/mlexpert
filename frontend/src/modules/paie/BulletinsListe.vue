@@ -42,13 +42,20 @@ function ouvrir(ligne: Bulletin): void {
   <div class="space-y-4">
     <div class="flex items-center justify-between">
       <h1 class="text-lg font-semibold text-text">Bulletins de paie</h1>
-      <router-link
-        v-if="aPermission('bulletin.creer')"
-        :to="{ name: 'paie.bulletin.nouveau' }"
-        class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
-      >
-        Nouveau bulletin
-      </router-link>
+      <div v-if="aPermission('bulletin.creer')" class="flex gap-2">
+        <router-link
+          :to="{ name: 'paie.bulletin.nouveau' }"
+          class="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text hover:bg-surface-muted"
+        >
+          Saisie manuelle
+        </router-link>
+        <router-link
+          :to="{ name: 'paie.bulletin.calcul' }"
+          class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
+        >
+          Nouveau bulletin (calcul automatique)
+        </router-link>
+      </div>
     </div>
 
     <div class="flex flex-wrap gap-4">

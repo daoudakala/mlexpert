@@ -22,6 +22,9 @@ from app.modules.stocks.schemas import (
     ArticleCreation,
     ArticleLecture,
     ArticleMiseAJour,
+    CategorieArticleCreation,
+    CategorieArticleLecture,
+    ControleCoherenceStock,
     GenerationEcritureMouvementDemande,
     InventairePhysiqueCreation,
     InventairePhysiqueLecture,
@@ -58,24 +61,96 @@ def creer_article(
         unite=donnees.unite,
         methode_valorisation=donnees.methode_valorisation,
         compte_stock_id=donnees.compte_stock_id,
+        categorie_id=donnees.categorie_id,
+        seuil_alerte=donnees.seuil_alerte,
         auteur_id=contexte.utilisateur_id,
     )
     db.commit()
-    return ArticleLecture.model_validate(article)
+    return _lecture_article(service, article)
+
+
+def _lecture_article(service: ServiceStocks, article) -> ArticleLecture:
+    """Lecture d'un article avec statut et catégorie calculés (état courant)."""
+    from app.modules.stocks.service import statut_stock
+
+    categorie_nom = None
+    if article.categorie_id is not None:
+        categorie_nom = next((c.nom for c in service.lister_categories() if c.id == article.categorie_id), None)
+    return ArticleLecture.model_validate(article).model_copy(
+        update={
+            "statut_stock": statut_stock(article.quantite_en_stock, article.seuil_alerte),
+            "categorie_nom": categorie_nom,
+        }
+    )
 
 
 @router.get("/entreprises/{entreprise_id}/articles", response_model=list[ArticleLecture])
 def lister_articles(
     entreprise_id: uuid.UUID,
     actifs_seulement: bool = True,
+    exercice_id: uuid.UUID | None = None,
     contexte: ContexteEntreprise = Depends(exiger_permission("article.consulter")),
     db: Session = Depends(get_db),
 ) -> list[ArticleLecture]:
+    """Avec `exercice_id`, quantités et valeurs sont celles de la FIN de cet
+    exercice (calculées depuis les mouvements) ; sans, l'état courant."""
     service = ServiceStocks(db, contexte.entreprise_id)
     return [
-        ArticleLecture.model_validate(a)
-        for a in service.lister_articles(actifs_seulement=actifs_seulement)
+        ArticleLecture.model_validate(a).model_copy(update=surcharge)
+        for a, surcharge in service.articles_a_la_fin_exercice(
+            exercice_id, actifs_seulement=actifs_seulement
+        )
     ]
+
+
+# --- Catégories -------------------------------------------------------------------
+# Mêmes permissions que les articles (pas de nouvelle permission à semer).
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/categories",
+    response_model=CategorieArticleLecture,
+    status_code=status.HTTP_201_CREATED,
+)
+def creer_categorie(
+    entreprise_id: uuid.UUID,
+    donnees: CategorieArticleCreation,
+    contexte: ContexteEntreprise = Depends(exiger_permission("article.creer")),
+    db: Session = Depends(get_db),
+) -> CategorieArticleLecture:
+    service = ServiceStocks(db, contexte.entreprise_id)
+    categorie = service.creer_categorie(
+        nom=donnees.nom,
+        compte_stock_id=donnees.compte_stock_id,
+        compte_variation_id=donnees.compte_variation_id,
+        auteur_id=contexte.utilisateur_id,
+    )
+    db.commit()
+    return CategorieArticleLecture.model_validate(categorie)
+
+
+@router.get("/entreprises/{entreprise_id}/categories", response_model=list[CategorieArticleLecture])
+def lister_categories(
+    entreprise_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("article.consulter")),
+    db: Session = Depends(get_db),
+) -> list[CategorieArticleLecture]:
+    service = ServiceStocks(db, contexte.entreprise_id)
+    return [CategorieArticleLecture.model_validate(c) for c in service.lister_categories()]
+
+
+@router.get(
+    "/entreprises/{entreprise_id}/controle-coherence", response_model=ControleCoherenceStock
+)
+def controle_coherence(
+    entreprise_id: uuid.UUID,
+    exercice_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("article.consulter")),
+    db: Session = Depends(get_db),
+) -> ControleCoherenceStock:
+    """Valeur du stock (module) vs solde des comptes de stock (grand livre)."""
+    service = ServiceStocks(db, contexte.entreprise_id)
+    return ControleCoherenceStock.model_validate(service.controle_coherence(exercice_id))
 
 
 @router.get("/entreprises/{entreprise_id}/articles/{article_id}", response_model=ArticleLecture)
@@ -86,7 +161,7 @@ def lire_article(
     db: Session = Depends(get_db),
 ) -> ArticleLecture:
     service = ServiceStocks(db, contexte.entreprise_id)
-    return ArticleLecture.model_validate(service.obtenir_article(article_id))
+    return _lecture_article(service, service.obtenir_article(article_id))
 
 
 @router.patch("/entreprises/{entreprise_id}/articles/{article_id}", response_model=ArticleLecture)
@@ -99,10 +174,14 @@ def modifier_article(
 ) -> ArticleLecture:
     service = ServiceStocks(db, contexte.entreprise_id)
     article = service.modifier_article(
-        article_id, auteur_id=contexte.utilisateur_id, libelle=donnees.libelle, unite=donnees.unite
+        article_id,
+        auteur_id=contexte.utilisateur_id,
+        libelle=donnees.libelle,
+        unite=donnees.unite,
+        seuil_alerte=donnees.seuil_alerte,
     )
     db.commit()
-    return ArticleLecture.model_validate(article)
+    return _lecture_article(service, article)
 
 
 @router.post(
@@ -117,7 +196,7 @@ def desactiver_article(
     service = ServiceStocks(db, contexte.entreprise_id)
     article = service.desactiver_article(article_id, auteur_id=contexte.utilisateur_id)
     db.commit()
-    return ArticleLecture.model_validate(article)
+    return _lecture_article(service, article)
 
 
 @router.post(
@@ -132,7 +211,7 @@ def reactiver_article(
     service = ServiceStocks(db, contexte.entreprise_id)
     article = service.reactiver_article(article_id, auteur_id=contexte.utilisateur_id)
     db.commit()
-    return ArticleLecture.model_validate(article)
+    return _lecture_article(service, article)
 
 
 # --- Mouvements ------------------------------------------------------------------
@@ -198,13 +277,14 @@ def lister_mouvements(
     entreprise_id: uuid.UUID,
     article_id: uuid.UUID | None = None,
     type_mouvement: str | None = None,
+    limite: int = 200,
     contexte: ContexteEntreprise = Depends(exiger_permission("mouvement_stock.consulter")),
     db: Session = Depends(get_db),
 ) -> list[MouvementStockLecture]:
     service = ServiceStocks(db, contexte.entreprise_id)
     return [
         MouvementStockLecture.model_validate(m)
-        for m in service.lister_mouvements(article_id=article_id, type_mouvement=type_mouvement)
+        for m in service.lister_mouvements(article_id=article_id, type_mouvement=type_mouvement, limite=limite)
     ]
 
 

@@ -8,6 +8,7 @@ import { computed, reactive, ref } from "vue";
 
 import { messageErreur } from "@/core/api/erreurs";
 import { useAuth } from "@/core/auth/useAuth";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import BoutonAction from "@/core/ui/BoutonAction.vue";
 import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
@@ -21,7 +22,13 @@ const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
 const actifsSeulement = ref(true);
 const recherche = ref("");
-const { data: comptes, isPending } = useListeComptesBancaires(entrepriseId, actifsSeulement);
+const { exerciceId } = useExerciceActif();
+// Changer d'exercice recharge la liste : chaque exercice n'affiche que ses données.
+const { data: comptes, isPending } = useListeComptesBancaires(
+  entrepriseId,
+  actifsSeulement,
+  exerciceId,
+);
 const { desactiver, reactiver, modifier } = useMutationsComptesBancaires(entrepriseId);
 
 const erreurAction = ref<string | null>(null);
@@ -143,11 +150,18 @@ const champ =
           Les comptes de banque (52) et de caisse (57) du plan comptable apparaissent ici automatiquement.
         </p>
       </div>
+      <router-link
+        v-if="aPermission('compte_bancaire.creer')"
+        :to="{ name: 'tresorerie.compte-bancaire.nouveau' }"
+        class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
+      >
+        Nouveau compte bancaire
+      </router-link>
     </div>
 
     <div class="grid gap-3 sm:grid-cols-3">
       <div class="rounded-lg border border-border bg-surface p-4">
-        <p class="text-xs text-text-muted">Solde total</p>
+        <p class="text-xs text-text-muted">Solde total (exercice sélectionné)</p>
         <p
           class="mt-1 text-2xl font-semibold tabular-nums"
           :class="soldeTotal < 0 ? 'text-danger' : 'text-text'"

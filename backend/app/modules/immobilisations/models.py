@@ -180,6 +180,16 @@ class Immobilisation(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
         unique=True,
     )
 
+    # Écriture d'origine (reprise automatique) : survit au remplacement des
+    # lignes de l'écriture, ce qui permet de ne jamais recréer la fiche quand
+    # l'écriture est modifiée (voir `synchroniser_acquisitions`).
+    ecriture_acquisition_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ecritures.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     # Renseignés uniquement à la cession/réforme (voir la note de tête de
     # fichier) — jamais à la création, jamais modifiés après coup.
     date_sortie: Mapped[date | None] = mapped_column(Date, nullable=True)

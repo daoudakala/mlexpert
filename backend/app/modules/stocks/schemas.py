@@ -24,12 +24,38 @@ from app.modules.stocks.models import MethodeValorisation
 # --- Articles ------------------------------------------------------------------
 
 
+class CategorieArticleCreation(BaseModel):
+    """Les comptes sont saisis UNE fois, ici ; les articles de la catégorie
+    les reprennent. `compte_variation_id` (ex. 603x) est la contrepartie
+    des écritures de mouvement générées automatiquement."""
+
+    nom: str = Field(min_length=1, max_length=100)
+    compte_stock_id: uuid.UUID
+    compte_variation_id: uuid.UUID
+
+
+class CategorieArticleLecture(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    entreprise_id: uuid.UUID
+    nom: str
+    compte_stock_id: uuid.UUID
+    compte_variation_id: uuid.UUID | None
+    actif: bool
+
+
 class ArticleCreation(BaseModel):
+    """Soit `categorie_id` (le compte de stock est repris de la catégorie),
+    soit `compte_stock_id` pour un article sans catégorie."""
+
     code: str = Field(min_length=1, max_length=30)
     libelle: str = Field(min_length=1, max_length=150)
     unite: str = Field(min_length=1, max_length=20)
     methode_valorisation: MethodeValorisation
-    compte_stock_id: uuid.UUID
+    categorie_id: uuid.UUID | None = None
+    compte_stock_id: uuid.UUID | None = None
+    seuil_alerte: Decimal = Field(default=Decimal("0"), ge=0)
 
 
 class ArticleMiseAJour(BaseModel):
@@ -39,6 +65,7 @@ class ArticleMiseAJour(BaseModel):
 
     libelle: str | None = Field(default=None, min_length=1, max_length=150)
     unite: str | None = Field(default=None, min_length=1, max_length=20)
+    seuil_alerte: Decimal | None = Field(default=None, ge=0)
 
 
 class ArticleLecture(BaseModel):
@@ -56,6 +83,33 @@ class ArticleLecture(BaseModel):
     cout_unitaire_moyen: Decimal
     valeur_stock: Decimal
     cree_le: datetime
+    categorie_id: uuid.UUID | None = None
+    seuil_alerte: Decimal = Decimal("0")
+    # Calculés par le service (jamais saisis) : voir `ServiceStocks.statut_stock`.
+    categorie_nom: str | None = None
+    statut_stock: str = "en_stock"  # en_stock | stock_bas | rupture
+
+
+class EcartCoherenceStock(BaseModel):
+    compte_id: uuid.UUID
+    numero_compte: str
+    intitule_compte: str
+    valeur_module: Decimal
+    solde_comptable: Decimal
+    ecart: Decimal
+
+
+class ControleCoherenceStock(BaseModel):
+    """Valeur du stock (module) comparée au solde des comptes de stock
+    (grand livre) pour un exercice. `coherent` est faux dès qu'un écart
+    existe : l'écran l'affiche en alerte."""
+
+    exercice_id: uuid.UUID
+    coherent: bool
+    valeur_module: Decimal
+    solde_comptable: Decimal
+    mouvements_non_comptabilises: int
+    ecarts: list[EcartCoherenceStock]
 
 
 # --- Mouvements ------------------------------------------------------------------

@@ -15,6 +15,7 @@ import {
   useEcriture,
   useJournaux,
   useListeEcritures,
+  useResumeJournal,
   useMutationsEcritures,
   usePeriodesExercice,
   type FiltresEcritures,
@@ -59,6 +60,20 @@ const moisChoisi = computed(() => (periodes.value ?? []).find((p) => p.id === mo
 watch([() => filtres.journalId, exerciceId], () => {
   moisChoisiId.value = null;
 });
+
+// --- Synthèse d'un journal de caisse / banque pour le mois choisi ---------------
+// Affichée dès l'arrivée sur le mois ; elle se recalcule seule après chaque
+// création, modification, validation ou suppression d'écriture (les mutations
+// invalident la requête « resume-journal »).
+const estTresorerie = computed(() =>
+  ["banque", "caisse"].includes(journalSelectionne.value?.type_journal ?? ""),
+);
+const { data: resume, isPending: resumeEnCours } = useResumeJournal(
+  entrepriseId,
+  computed(() => (estTresorerie.value && moisChoisi.value ? filtres.journalId : null)),
+  computed(() => moisChoisi.value?.date_debut ?? null),
+  computed(() => moisChoisi.value?.date_fin ?? null),
+);
 
 function nombreEcritures(debut: string, fin: string): number {
   return (ecrituresExercice.value ?? []).filter((e) => e.date_ecriture >= debut && e.date_ecriture <= fin).length;
@@ -319,6 +334,46 @@ const totalCreditDetail = computed(() =>
     <p v-else-if="journalSelectionne && !aDesMois && !estJournalANouveaux && exercice" class="text-xs text-text-muted">
       Aucun mois de travail défini pour cet exercice : crée-les depuis « Nouvelle écriture » ou la liste des exercices.
     </p>
+
+    <div
+      v-if="estTresorerie && moisChoisi"
+      class="rounded-lg border border-border bg-surface p-4"
+    >
+      <h2 class="mb-3 text-sm font-semibold text-text">
+        Situation de {{ journalSelectionne?.libelle }} — {{ moisChoisi.libelle ?? moisChoisi.date_debut }}
+      </h2>
+      <p v-if="resumeEnCours" class="text-sm text-text-muted">Calcul de la situation…</p>
+      <dl v-else-if="resume" class="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div class="rounded-md border border-border border-l-4 border-l-text-muted p-3">
+          <dt class="text-xs text-text-muted">Solde initial</dt>
+          <dd class="mt-1 text-lg font-semibold tabular-nums text-text">{{ formaterMontant(resume.solde_initial) || "0" }}</dd>
+        </div>
+        <div class="rounded-md border border-border border-l-4 border-l-primary p-3">
+          <dt class="text-xs text-text-muted">Total des débits</dt>
+          <dd class="mt-1 text-lg font-semibold tabular-nums text-primary">{{ formaterMontant(resume.total_debit) || "0" }}</dd>
+        </div>
+        <div class="rounded-md border border-border border-l-4 border-l-success p-3">
+          <dt class="text-xs text-text-muted">Total des crédits</dt>
+          <dd class="mt-1 text-lg font-semibold tabular-nums text-success">{{ formaterMontant(resume.total_credit) || "0" }}</dd>
+        </div>
+        <div
+          class="rounded-md border border-border border-l-4 p-3"
+          :class="Number(resume.solde_final) < 0 ? 'border-l-danger' : 'border-l-primary'"
+        >
+          <dt class="text-xs text-text-muted">Solde final</dt>
+          <dd
+            class="mt-1 text-lg font-semibold tabular-nums"
+            :class="Number(resume.solde_final) < 0 ? 'text-danger' : 'text-text'"
+          >
+            {{ formaterMontant(resume.solde_final) || "0" }}
+          </dd>
+        </div>
+      </dl>
+      <p class="mt-2 text-xs text-text-muted">
+        Solde initial = report de la clôture du mois précédent (ou ouverture de l'exercice). Écritures validées
+        uniquement, en débit − crédit sur les comptes de trésorerie du journal.
+      </p>
+    </div>
 
     <BaseDataTable
       v-if="!afficherMois"

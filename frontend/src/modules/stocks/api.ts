@@ -14,6 +14,9 @@ import type {
   Article,
   ArticleCreation,
   ArticleMiseAJour,
+  CategorieArticle,
+  CategorieArticleCreation,
+  ControleCoherenceStock,
   GenerationEcritureMouvementDemande,
   InventairePhysique,
   InventairePhysiqueCreation,
@@ -30,16 +33,78 @@ function racine(entrepriseId: Ref<string | null | undefined>): string {
 export function useListeArticles(
   entrepriseId: Ref<string | null | undefined>,
   actifsSeulement: Ref<boolean>,
+  exerciceId?: Ref<string | null | undefined>,
 ) {
   return useQuery({
-    queryKey: computed(() => ["articles", entrepriseId.value, actifsSeulement.value]),
+    queryKey: computed(() => [
+      "articles",
+      entrepriseId.value,
+      actifsSeulement.value,
+      exerciceId?.value ?? null,
+    ]),
     queryFn: async () => {
+      // Avec un exercice : quantités et valeurs de FIN de cet exercice.
       const { data } = await apiClient.get<Article[]>(`${racine(entrepriseId)}/articles`, {
-        params: { actifs_seulement: actifsSeulement.value },
+        params: {
+          actifs_seulement: actifsSeulement.value,
+          exercice_id: exerciceId?.value || undefined,
+        },
       });
       return data;
     },
     enabled: () => !!entrepriseId.value,
+  });
+}
+
+export function useCategoriesArticle(entrepriseId: Ref<string | null | undefined>) {
+  return useQuery({
+    queryKey: computed(() => ["categories-article", entrepriseId.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<CategorieArticle[]>(`${racine(entrepriseId)}/categories`);
+      return data;
+    },
+    enabled: () => !!entrepriseId.value,
+  });
+}
+
+export function useControleCoherenceStock(
+  entrepriseId: Ref<string | null | undefined>,
+  exerciceId: Ref<string | null | undefined>,
+) {
+  return useQuery({
+    queryKey: computed(() => ["controle-coherence-stock", entrepriseId.value, exerciceId.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<ControleCoherenceStock>(
+        `${racine(entrepriseId)}/controle-coherence`,
+        { params: { exercice_id: exerciceId.value } },
+      );
+      return data;
+    },
+    enabled: () => !!entrepriseId.value && !!exerciceId.value,
+  });
+}
+
+export function useDerniersMouvements(entrepriseId: Ref<string | null | undefined>, limite = 8) {
+  return useQuery({
+    queryKey: computed(() => ["mouvements-stock", entrepriseId.value, "derniers", limite]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<MouvementStock[]>(`${racine(entrepriseId)}/mouvements`, {
+        params: { limite },
+      });
+      return data;
+    },
+    enabled: () => !!entrepriseId.value,
+  });
+}
+
+export function useCreerCategorie(entrepriseId: Ref<string | null | undefined>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (donnees: CategorieArticleCreation) => {
+      const { data } = await apiClient.post<CategorieArticle>(`${racine(entrepriseId)}/categories`, donnees);
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["categories-article"] }),
   });
 }
 
@@ -162,6 +227,7 @@ export function useMutationsMouvements(entrepriseId: Ref<string | null | undefin
     queryClient.invalidateQueries({ queryKey: ["mouvements-stock"] });
     queryClient.invalidateQueries({ queryKey: ["article-detail"] });
     queryClient.invalidateQueries({ queryKey: ["articles"] });
+    queryClient.invalidateQueries({ queryKey: ["controle-coherence-stock"] });
   };
 
   const creerEntree = useMutation({

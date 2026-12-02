@@ -89,10 +89,31 @@ class TypeMouvement(StrEnum):
     SORTIE = "sortie"
 
 
+class CategorieArticle(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
+    """Catégorie d'articles : elle porte les comptes comptables, saisis une
+    seule fois. `compte_stock_id` (classe 3) est le compte de stock des
+    articles de la catégorie ; `compte_variation_id` (classe 6 ou 7, ex. 603x
+    variation de stocks) est la contrepartie des écritures de mouvement,
+    générées automatiquement."""
+
+    __tablename__ = "categories_article"
+    __table_args__ = (UniqueConstraint("entreprise_id", "nom"),)
+
+    nom: Mapped[str] = mapped_column(String(100), nullable=False)
+    compte_stock_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("comptes.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    compte_variation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("comptes.id", ondelete="RESTRICT"), nullable=True
+    )
+    actif: Mapped[bool] = mapped_column(nullable=False, default=True)
+
+
 class Article(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     __tablename__ = "articles"
     __table_args__ = (
         UniqueConstraint("entreprise_id", "code"),
+        CheckConstraint("seuil_alerte >= 0", name="seuil_alerte_positif"),
         CheckConstraint("methode_valorisation IN ('cmup', 'fifo')", name="methode_valide"),
         CheckConstraint("quantite_en_stock >= 0", name="quantite_en_stock_positive"),
         CheckConstraint("cout_unitaire_moyen >= 0", name="cout_unitaire_moyen_positif"),
@@ -107,6 +128,13 @@ class Article(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
         UUID(as_uuid=True), ForeignKey("comptes.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     actif: Mapped[bool] = mapped_column(nullable=False, default=True)
+    # Catégorie (comptes de stock / de variation) ; nulle pour les articles
+    # créés avant l'introduction des catégories.
+    categorie_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("categories_article.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Quantité à partir de laquelle l'article passe en « Stock bas » (0 = pas d'alerte).
+    seuil_alerte: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False, default=0)
     # État courant, dénormalisé et maintenu par le service à chaque
     # mouvement (voir la note de tête de fichier).
     quantite_en_stock: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False, default=0)

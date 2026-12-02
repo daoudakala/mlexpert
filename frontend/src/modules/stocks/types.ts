@@ -19,6 +19,46 @@ export interface Article {
   cout_unitaire_moyen: string;
   valeur_stock: string;
   cree_le: string;
+  categorie_id: string | null;
+  seuil_alerte: string;
+  // Calculés par le backend (jamais saisis).
+  categorie_nom: string | null;
+  statut_stock: StatutStock;
+}
+
+export type StatutStock = "en_stock" | "stock_bas" | "rupture";
+
+export interface CategorieArticle {
+  id: string;
+  entreprise_id: string;
+  nom: string;
+  compte_stock_id: string;
+  compte_variation_id: string | null;
+  actif: boolean;
+}
+
+export interface CategorieArticleCreation {
+  nom: string;
+  compte_stock_id: string;
+  compte_variation_id: string;
+}
+
+export interface EcartCoherenceStock {
+  compte_id: string;
+  numero_compte: string;
+  intitule_compte: string;
+  valeur_module: string;
+  solde_comptable: string;
+  ecart: string;
+}
+
+export interface ControleCoherenceStock {
+  exercice_id: string;
+  coherent: boolean;
+  valeur_module: string;
+  solde_comptable: string;
+  mouvements_non_comptabilises: number;
+  ecarts: EcartCoherenceStock[];
 }
 
 export interface ArticleCreation {
@@ -26,12 +66,15 @@ export interface ArticleCreation {
   libelle: string;
   unite: string;
   methode_valorisation: MethodeValorisation;
-  compte_stock_id: string;
+  categorie_id?: string | null;
+  compte_stock_id?: string | null;
+  seuil_alerte?: string;
 }
 
 export interface ArticleMiseAJour {
   libelle?: string | null;
   unite?: string | null;
+  seuil_alerte?: string | null;
 }
 
 export interface MouvementEntreeCreation {

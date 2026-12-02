@@ -57,6 +57,13 @@ class ImmobilisationMiseAJour(BaseModel):
     categorie: str | None = Field(default=None, max_length=100)
     numero_inventaire: str | None = Field(default=None, max_length=50)
     fournisseur_id: uuid.UUID | None = None
+    # Plan d'amortissement : modifiable tant qu'aucune dotation n'est
+    # comptabilisée (le plan est alors régénéré).
+    date_mise_en_service: date | None = None
+    valeur_residuelle: Decimal | None = Field(default=None, ge=0)
+    duree_amortissement_annees: int | None = Field(default=None, gt=0, le=100)
+    methode_amortissement: MethodeAmortissement | None = None
+    taux_degressif: Decimal | None = Field(default=None, gt=0, le=100)
 
 
 class ImmobilisationLecture(BaseModel):
@@ -80,6 +87,7 @@ class ImmobilisationLecture(BaseModel):
     compte_dotation_id: uuid.UUID
     fournisseur_id: uuid.UUID | None
     ligne_acquisition_id: uuid.UUID | None
+    ecriture_acquisition_id: uuid.UUID | None = None
     date_sortie: date | None
     prix_cession: Decimal | None
     valeur_nette_comptable_sortie: Decimal | None

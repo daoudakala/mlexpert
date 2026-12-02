@@ -27,20 +27,23 @@ de `models.py`).
 
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import RessourceIntrouvable, ValidationMetier
-from app.modules.comptabilite.models import Ecriture
+from app.modules.comptabilite.models import Ecriture, Journal, LigneEcriture, StatutEcriture, TypeJournal
 from app.modules.comptabilite.repository import RepositoryComptes
 from app.modules.comptabilite.service import LigneSaisie, ServiceComptabilite
+from app.modules.exercices.models import StatutExercice
 from app.modules.exercices.repository import RepositoryExercice
 from app.modules.journal_activite.models import TypeAction
 from app.modules.journal_activite.service import ServiceJournalActivite
 from app.modules.stocks.models import (
     Article,
+    CategorieArticle,
     InventairePhysique,
     LigneConsommationLot,
     LotEntreeStock,
@@ -50,6 +53,7 @@ from app.modules.stocks.models import (
 )
 from app.modules.stocks.repository import (
     RepositoryArticles,
+    RepositoryCategoriesArticle,
     RepositoryInventairesPhysiques,
     RepositoryLignesConsommationLot,
     RepositoryLotsEntreeStock,
@@ -58,6 +62,20 @@ from app.modules.stocks.repository import (
 from app.modules.tiers.repository import RepositoryTiers
 
 CLASSE_COMPTE_STOCK = 3
+CLASSES_COMPTE_VARIATION = (6, 7)
+CODE_JOURNAL_STOCK_PREFERE = "OD"
+ZERO = Decimal("0")
+
+
+def statut_stock(quantite: Decimal, seuil_alerte: Decimal) -> str:
+    """Statut AUTOMATIQUE (jamais saisi) : « rupture » s'il ne reste rien,
+    « stock_bas » dès que la quantité atteint le seuil d'alerte (seuil 0 =
+    pas d'alerte), « en_stock » sinon."""
+    if quantite <= 0:
+        return "rupture"
+    if seuil_alerte > 0 and quantite <= seuil_alerte:
+        return "stock_bas"
+    return "en_stock"
 QUANTIZE_QUANTITE = Decimal("0.001")
 QUANTIZE_COUT_UNITAIRE = Decimal("0.0001")
 QUANTIZE_MONTANT = Decimal("0.01")
@@ -89,6 +107,7 @@ class ServiceStocks:
         self.db = db
         self.entreprise_id = entreprise_id
         self.articles = RepositoryArticles(db, entreprise_id)
+        self.categories = RepositoryCategoriesArticle(db, entreprise_id)
         self.mouvements = RepositoryMouvementsStock(db, entreprise_id)
         self.lots = RepositoryLotsEntreeStock(db, entreprise_id)
         self.lignes_consommation = RepositoryLignesConsommationLot(db, entreprise_id)
@@ -100,6 +119,54 @@ class ServiceStocks:
 
     # --- Articles ----------------------------------------------------------
 
+    # --- Catégories --------------------------------------------------------
+
+    def creer_categorie(
+        self,
+        *,
+        nom: str,
+        compte_stock_id: uuid.UUID,
+        compte_variation_id: uuid.UUID,
+        auteur_id: uuid.UUID,
+    ) -> CategorieArticle:
+        if self.categories.obtenir_par_nom(nom) is not None:
+            raise ValidationMetier(f"La catégorie '{nom}' existe déjà.")
+        compte_stock = self.comptes.obtenir(compte_stock_id)
+        compte_variation = self.comptes.obtenir(compte_variation_id)
+        if compte_stock is None or compte_variation is None:
+            raise RessourceIntrouvable("Compte comptable introuvable.")
+        if compte_stock.classe != CLASSE_COMPTE_STOCK:
+            raise ValidationMetier(
+                f"Le compte {compte_stock.numero} n'est pas un compte de stock (classe 3 attendue)."
+            )
+        if compte_variation.classe not in CLASSES_COMPTE_VARIATION:
+            raise ValidationMetier(
+                f"Le compte de variation {compte_variation.numero} doit être un compte de charge "
+                "ou de produit (classe 6 ou 7, par exemple 603x « variation des stocks »)."
+            )
+        categorie = CategorieArticle(
+            nom=nom,
+            compte_stock_id=compte_stock_id,
+            compte_variation_id=compte_variation_id,
+            actif=True,
+        )
+        self.categories.ajouter(categorie)
+        self.journal_activite.enregistrer(
+            module="stocks",
+            type_action=TypeAction.CREER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="CategorieArticle",
+            objet_id=categorie.id,
+            description=f"Création de la catégorie d'articles '{nom}'.",
+        )
+        return categorie
+
+    def lister_categories(self) -> list[CategorieArticle]:
+        return self.categories.lister()
+
+    # --- Articles ----------------------------------------------------------
+
     def creer_article(
         self,
         *,
@@ -107,11 +174,24 @@ class ServiceStocks:
         libelle: str,
         unite: str,
         methode_valorisation: MethodeValorisation,
-        compte_stock_id: uuid.UUID,
         auteur_id: uuid.UUID,
+        compte_stock_id: uuid.UUID | None = None,
+        categorie_id: uuid.UUID | None = None,
+        seuil_alerte: Decimal = ZERO,
     ) -> Article:
         if self.articles.obtenir_par_code(code) is not None:
             raise ValidationMetier(f"Le code article '{code}' est déjà utilisé.")
+
+        if categorie_id is not None:
+            categorie = self.categories.obtenir(categorie_id)
+            if categorie is None:
+                raise RessourceIntrouvable("Catégorie d'articles introuvable.")
+            if not categorie.actif:
+                raise ValidationMetier("Cette catégorie est désactivée.")
+            # Le compte de stock vient de la catégorie : il n'est pas ressaisi.
+            compte_stock_id = categorie.compte_stock_id
+        elif compte_stock_id is None:
+            raise ValidationMetier("Choisissez une catégorie (ou, à défaut, un compte de stock).")
 
         compte = self.comptes.obtenir(compte_stock_id)
         if compte is None:
@@ -128,6 +208,8 @@ class ServiceStocks:
             unite=unite,
             methode_valorisation=methode_valorisation.value,
             compte_stock_id=compte_stock_id,
+            categorie_id=categorie_id,
+            seuil_alerte=seuil_alerte,
             actif=True,
             quantite_en_stock=Decimal("0"),
             cout_unitaire_moyen=Decimal("0"),
@@ -153,6 +235,7 @@ class ServiceStocks:
         auteur_id: uuid.UUID,
         libelle: str | None = None,
         unite: str | None = None,
+        seuil_alerte: Decimal | None = None,
     ) -> Article:
         """Mise à jour volontairement limitée aux champs descriptifs : la
         méthode de valorisation et le compte de stock ne se changent pas
@@ -164,6 +247,8 @@ class ServiceStocks:
             article.libelle = libelle
         if unite is not None:
             article.unite = unite
+        if seuil_alerte is not None:
+            article.seuil_alerte = seuil_alerte
         self.db.flush()
 
         self.journal_activite.enregistrer(
@@ -228,7 +313,7 @@ class ServiceStocks:
     # --- Mouvements ----------------------------------------------------------
 
     def creer_mouvement_entree(
-        self, donnees: MouvementEntreeCreation, *, auteur_id: uuid.UUID
+        self, donnees: MouvementEntreeCreation, *, auteur_id: uuid.UUID, comptabiliser: bool = True
     ) -> MouvementStock:
         article = self._obtenir_article_ou_lever(donnees.article_id)
         if not article.actif:
@@ -291,10 +376,12 @@ class ServiceStocks:
             description=f"Entrée de {quantite} {article.unite} sur '{article.code}'.",
             valeurs_apres={"quantite": str(quantite), "cout_total": str(cout_total)},
         )
+        if comptabiliser:
+            self._comptabiliser_automatiquement(mouvement, article, auteur_id=auteur_id)
         return mouvement
 
     def creer_mouvement_sortie(
-        self, donnees: MouvementSortieCreation, *, auteur_id: uuid.UUID
+        self, donnees: MouvementSortieCreation, *, auteur_id: uuid.UUID, comptabiliser: bool = True
     ) -> MouvementStock:
         article = self._obtenir_article_ou_lever(donnees.article_id)
         if not article.actif:
@@ -305,10 +392,17 @@ class ServiceStocks:
             raise RessourceIntrouvable("Tiers introuvable.")
 
         quantite = donnees.quantite.quantize(QUANTIZE_QUANTITE, rounding=ROUND_HALF_UP)
-        if quantite > article.quantite_en_stock:
+        # Refus net d'une sortie supérieure au stock : au jour du mouvement
+        # (une sortie antidatée ne doit pas passer sous zéro) et en stock actuel.
+        disponible_a_la_date = self.mouvements.totaux_par_article(donnees.date_mouvement).get(
+            article.id, (ZERO, ZERO)
+        )[0]
+        disponible = min(article.quantite_en_stock, disponible_a_la_date)
+        if quantite > disponible:
             raise ValidationMetier(
-                f"Stock insuffisant sur '{article.code}' : {article.quantite_en_stock} "
-                f"{article.unite} disponible(s), {quantite} demandé(s)."
+                f"Sortie impossible : il reste {disponible:f} {article.unite} de "
+                f"'{article.libelle}' en stock, et vous essayez d'en sortir {quantite:f}. "
+                "Réduisez la quantité ou enregistrez d'abord une entrée."
             )
 
         mouvement = MouvementStock(
@@ -354,6 +448,8 @@ class ServiceStocks:
             description=f"Sortie de {quantite} {article.unite} sur '{article.code}'.",
             valeurs_apres={"quantite": str(quantite), "cout_total": str(cout_total)},
         )
+        if comptabiliser:
+            self._comptabiliser_automatiquement(mouvement, article, auteur_id=auteur_id)
         return mouvement
 
     def obtenir_mouvement(self, mouvement_id: uuid.UUID) -> MouvementStock:
@@ -363,9 +459,13 @@ class ServiceStocks:
         return mouvement
 
     def lister_mouvements(
-        self, *, article_id: uuid.UUID | None = None, type_mouvement: str | None = None
+        self,
+        *,
+        article_id: uuid.UUID | None = None,
+        type_mouvement: str | None = None,
+        limite: int = 200,
     ) -> list[MouvementStock]:
-        return self.mouvements.lister(article_id=article_id, type_mouvement=type_mouvement)
+        return self.mouvements.lister(article_id=article_id, type_mouvement=type_mouvement, limite=limite)
 
     def lister_lignes_consommation(self, mouvement_id: uuid.UUID) -> list[LigneConsommationLot]:
         return self.lignes_consommation.lister_pour_mouvement(mouvement_id)
@@ -529,6 +629,7 @@ class ServiceStocks:
                         libelle=f"Ajustement d'inventaire (surplus) - {article.code}",
                     ),
                     auteur_id=auteur_id,
+                    comptabiliser=False,
                 )
             else:
                 mouvement = self.creer_mouvement_sortie(
@@ -539,6 +640,7 @@ class ServiceStocks:
                         libelle=f"Ajustement d'inventaire (manquant) - {article.code}",
                     ),
                     auteur_id=auteur_id,
+                    comptabiliser=False,
                 )
             self.generer_ecriture_mouvement(
                 mouvement.id,
@@ -575,6 +677,179 @@ class ServiceStocks:
     ) -> list[InventairePhysique]:
         return self.inventaires.lister(article_id=article_id, exercice_id=exercice_id)
     # --- Aides internes ------------------------------------------------------
+
+    # --- Comptabilisation automatique ------------------------------------------
+
+    def _journal_stock(self) -> Journal | None:
+        """Journal d'opérations diverses qui reçoit les écritures de stock
+        (code « OD » de préférence, sinon le premier journal OD actif)."""
+        journaux = [
+            j
+            for j in ServiceComptabilite(self.db, self.entreprise_id).lister_journaux(actifs_seulement=True)
+            if j.type_journal == TypeJournal.OPERATIONS_DIVERSES.value
+        ]
+        if not journaux:
+            return None
+        for j in journaux:
+            if j.code == CODE_JOURNAL_STOCK_PREFERE:
+                return j
+        return sorted(journaux, key=lambda j: j.code)[0]
+
+    def _comptabiliser_automatiquement(
+        self, mouvement: MouvementStock, article: Article, *, auteur_id: uuid.UUID
+    ) -> Ecriture | None:
+        """Crée ET valide l'écriture du mouvement, dans le journal d'OD, sur
+        les comptes de la catégorie : entrée = débit stock / crédit
+        variation de stock ; sortie = débit variation / crédit stock.
+
+        Pas d'écriture (le mouvement reste enregistré, `ecriture_id` nul, et
+        le contrôle de cohérence le signale) si l'article n'a pas de
+        catégorie avec compte de variation, si aucun journal d'OD n'existe
+        ou si le mouvement vaut 0. En revanche, si l'écriture est possible
+        mais refusée (exercice clôturé ou inexistant à cette date...), l'erreur
+        remonte et le mouvement est annulé : jamais de stock sans comptabilité
+        par accident."""
+        if mouvement.cout_total <= 0 or article.categorie_id is None:
+            return None
+        categorie = self.categories.obtenir(article.categorie_id)
+        if categorie is None or categorie.compte_variation_id is None:
+            return None
+        journal = self._journal_stock()
+        if journal is None:
+            return None
+
+        if mouvement.type_mouvement == TypeMouvement.ENTREE.value:
+            lignes = [
+                LigneSaisie(compte_id=article.compte_stock_id, debit=mouvement.cout_total),
+                LigneSaisie(compte_id=categorie.compte_variation_id, credit=mouvement.cout_total),
+            ]
+            libelle_type = "Entrée"
+        else:
+            lignes = [
+                LigneSaisie(compte_id=categorie.compte_variation_id, debit=mouvement.cout_total),
+                LigneSaisie(compte_id=article.compte_stock_id, credit=mouvement.cout_total),
+            ]
+            libelle_type = "Sortie"
+
+        ecriture = ServiceComptabilite(self.db, self.entreprise_id).creer_ecriture_validee(
+            auteur_id=auteur_id,
+            journal_id=journal.id,
+            date_ecriture=mouvement.date_mouvement,
+            libelle=f"{libelle_type} de stock - {article.code} ({article.libelle})",
+            lignes=lignes,
+            reference_piece=mouvement.reference,
+        )
+        mouvement.ecriture_id = ecriture.id
+        self.db.flush()
+        return ecriture
+
+    # --- Stock par exercice et cohérence -----------------------------------------
+
+    def _exercice_ou_lever(self, exercice_id: uuid.UUID):
+        exercice = self.exercices.obtenir(exercice_id)
+        if exercice is None:
+            raise RessourceIntrouvable("Exercice introuvable.")
+        return exercice
+
+    def articles_a_la_fin_exercice(
+        self, exercice_id: uuid.UUID | None, *, actifs_seulement: bool = True
+    ) -> list[tuple[Article, dict]]:
+        """Chaque article avec ses valeurs d'AFFICHAGE (jamais écrites en
+        base) : quantité, valeur et coût moyen à la fin de l'exercice
+        demandé, `statut_stock` et `categorie_nom`. Sans exercice : l'état
+        courant. Le stock de fin d'un exercice est, par construction, le
+        stock d'ouverture du suivant : les totaux sont cumulatifs depuis le
+        premier mouvement, donc le report est automatique, article par
+        article, quantités et valeurs comprises."""
+        articles = self.articles.lister(actifs_seulement=actifs_seulement)
+        categories = {c.id: c.nom for c in self.categories.lister()}
+        totaux = None
+        if exercice_id is not None:
+            totaux = self.mouvements.totaux_par_article(self._exercice_ou_lever(exercice_id).date_fin)
+        resultat = []
+        for a in articles:
+            quantite, valeur, cout = a.quantite_en_stock, a.valeur_stock, a.cout_unitaire_moyen
+            if totaux is not None:
+                quantite, valeur = totaux.get(a.id, (ZERO, ZERO))
+                cout = (valeur / quantite).quantize(QUANTIZE_COUT_UNITAIRE) if quantite > 0 else ZERO
+            resultat.append(
+                (
+                    a,
+                    {
+                        "quantite_en_stock": quantite,
+                        "valeur_stock": valeur,
+                        "cout_unitaire_moyen": cout,
+                        "statut_stock": statut_stock(quantite, a.seuil_alerte),
+                        "categorie_nom": categories.get(a.categorie_id) if a.categorie_id else None,
+                    },
+                )
+            )
+        return resultat
+
+    def controle_coherence(self, exercice_id: uuid.UUID) -> dict:
+        """Compare, pour chaque compte de stock utilisé, la valeur du stock
+        du module (à la fin de l'exercice) au solde du grand livre
+        (lignes d'écritures VALIDÉES de l'exercice, à-nouveaux compris).
+        Tout écart est remonté : le logiciel doit le signaler."""
+        exercice = self._exercice_ou_lever(exercice_id)
+        totaux = self.mouvements.totaux_par_article(exercice.date_fin)
+        articles = self.articles.lister(actifs_seulement=False)
+        valeur_par_compte: dict[uuid.UUID, Decimal] = {}
+        for a in articles:
+            valeur_par_compte[a.compte_stock_id] = valeur_par_compte.get(a.compte_stock_id, ZERO) + totaux.get(
+                a.id, (ZERO, ZERO)
+            )[1]
+
+        ecarts = []
+        total_module = total_compta = ZERO
+        for compte_id, valeur in valeur_par_compte.items():
+            compte = self.comptes.obtenir(compte_id)
+            requete = (
+                select(LigneEcriture.debit, LigneEcriture.credit)
+                .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
+                .where(
+                    Ecriture.entreprise_id == self.entreprise_id,
+                    Ecriture.exercice_id == exercice_id,
+                    Ecriture.statut == StatutEcriture.VALIDEE.value,
+                    LigneEcriture.compte_id == compte_id,
+                )
+            )
+            solde = sum((d - c for d, c in self.db.execute(requete).all()), ZERO)
+            valeur = valeur.quantize(QUANTIZE_MONTANT)
+            solde = Decimal(solde).quantize(QUANTIZE_MONTANT)
+            total_module += valeur
+            total_compta += solde
+            if valeur != solde:
+                ecarts.append(
+                    {
+                        "compte_id": compte_id,
+                        "numero_compte": compte.numero,
+                        "intitule_compte": compte.libelle,
+                        "valeur_module": valeur,
+                        "solde_comptable": solde,
+                        "ecart": valeur - solde,
+                    }
+                )
+
+        non_compta = self.db.execute(
+            select(MouvementStock.id).where(
+                MouvementStock.entreprise_id == self.entreprise_id,
+                MouvementStock.ecriture_id.is_(None),
+                MouvementStock.date_mouvement >= exercice.date_debut,
+                MouvementStock.date_mouvement <= exercice.date_fin,
+            )
+        ).all()
+        return {
+            "exercice_id": exercice_id,
+            "coherent": not ecarts,
+            "valeur_module": total_module,
+            "solde_comptable": total_compta,
+            "mouvements_non_comptabilises": len(non_compta),
+            "ecarts": ecarts,
+        }
+
+    def derniers_mouvements(self, limite: int = 10) -> list[MouvementStock]:
+        return self.mouvements.lister(limite=limite)
 
     def _consommer_fifo(
         self, article: Article, mouvement_sortie: MouvementStock, quantite: Decimal

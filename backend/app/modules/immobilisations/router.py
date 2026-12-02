@@ -85,6 +85,11 @@ def lister_immobilisations(
     db: Session = Depends(get_db),
 ) -> list[ImmobilisationLecture]:
     service = ServiceImmobilisations(db, contexte.entreprise_id)
+    # Reprise automatique : toute acquisition (compte 21/23/24 débité dans un
+    # journal d'achats ou d'OD, écriture validée) devient une immobilisation,
+    # sans étape de confirmation.
+    service.synchroniser_acquisitions(auteur_id=contexte.utilisateur_id)
+    db.commit()
     return [ImmobilisationLecture.model_validate(i) for i in service.lister_immobilisations(statut=statut)]
 
 
@@ -138,6 +143,16 @@ def modifier_immobilisation(
         categorie=donnees.categorie,
         numero_inventaire=donnees.numero_inventaire,
         fournisseur_id=donnees.fournisseur_id,
+        plan=donnees.model_dump(
+            exclude_unset=True,
+            include={
+                "date_mise_en_service",
+                "valeur_residuelle",
+                "duree_amortissement_annees",
+                "methode_amortissement",
+                "taux_degressif",
+            },
+        ),
     )
     db.commit()
     return ImmobilisationLecture.model_validate(immobilisation)

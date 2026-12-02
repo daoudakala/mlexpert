@@ -18,6 +18,7 @@ from app.api.deps import ContexteEntreprise, exiger_permission
 from app.core.database import get_db
 from app.modules.comptabilite.schemas import EcritureLecture
 from app.modules.paie.schemas import (
+    BulletinCalculeCreation,
     BulletinCreation,
     BulletinLecture,
     BulletinMiseAJourLignes,
@@ -25,8 +26,11 @@ from app.modules.paie.schemas import (
     EmployeDesactivation,
     EmployeLecture,
     EmployeMiseAJour,
+    CalculBulletinLecture,
     GenerationEcritureBulletinDemande,
     LigneBulletinLecture,
+    ParametresPaieDonnees,
+    SimulationBulletinDemande,
     RubriqueCompteComptable,
     RubriquePaieCreation,
     RubriquePaieLecture,
@@ -244,6 +248,83 @@ def desactiver_rubrique(
     rubrique = service.desactiver_rubrique(rubrique_id, auteur_id=contexte.utilisateur_id)
     db.commit()
     return RubriquePaieLecture.model_validate(rubrique)
+
+
+# --- Paramètres de paie et calcul automatique ------------------------------------
+# Mêmes permissions que les rubriques/bulletins (pas de nouvelle permission à semer).
+
+
+@router.get("/entreprises/{entreprise_id}/parametres", response_model=ParametresPaieDonnees)
+def lire_parametres(
+    entreprise_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("rubrique_paie.consulter")),
+    db: Session = Depends(get_db),
+) -> ParametresPaieDonnees:
+    """Paramètres enregistrés, ou valeurs par défaut s'il n'y en a pas encore."""
+    service = ServicePaie(db, contexte.entreprise_id)
+    return ParametresPaieDonnees.model_validate(service.lire_parametres().en_dict())
+
+
+@router.put("/entreprises/{entreprise_id}/parametres", response_model=ParametresPaieDonnees)
+def enregistrer_parametres(
+    entreprise_id: uuid.UUID,
+    donnees: ParametresPaieDonnees,
+    contexte: ContexteEntreprise = Depends(exiger_permission("rubrique_paie.modifier")),
+    db: Session = Depends(get_db),
+) -> ParametresPaieDonnees:
+    service = ServicePaie(db, contexte.entreprise_id)
+    p = service.enregistrer_parametres(donnees.model_dump(mode="json"), auteur_id=contexte.utilisateur_id)
+    db.commit()
+    return ParametresPaieDonnees.model_validate(p.en_dict())
+
+
+@router.post("/entreprises/{entreprise_id}/bulletins/simulation", response_model=CalculBulletinLecture)
+def simuler_bulletin(
+    entreprise_id: uuid.UUID,
+    donnees: SimulationBulletinDemande,
+    contexte: ContexteEntreprise = Depends(exiger_permission("bulletin.consulter")),
+    db: Session = Depends(get_db),
+) -> CalculBulletinLecture:
+    """Aperçu en direct : calcule le bulletin, n'enregistre rien."""
+    service = ServicePaie(db, contexte.entreprise_id)
+    resultat, _ = service.simuler_bulletin(
+        net_a_payer=donnees.net_a_payer,
+        indemnite_transport=donnees.indemnite_transport,
+        prime=donnees.prime,
+        gratification=donnees.gratification,
+        parts=donnees.parts,
+        parametres=donnees.parametres.model_dump(mode="json") if donnees.parametres else None,
+    )
+    return CalculBulletinLecture.model_validate(resultat)
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/bulletins/calcules",
+    response_model=BulletinLecture,
+    status_code=status.HTTP_201_CREATED,
+)
+def creer_bulletin_calcule(
+    entreprise_id: uuid.UUID,
+    donnees: BulletinCalculeCreation,
+    contexte: ContexteEntreprise = Depends(exiger_permission("bulletin.creer")),
+    db: Session = Depends(get_db),
+) -> BulletinLecture:
+    service = ServicePaie(db, contexte.entreprise_id)
+    bulletin = service.creer_bulletin_calcule(
+        employe_id=donnees.employe_id,
+        exercice_id=donnees.exercice_id,
+        periode_debut=donnees.periode_debut,
+        periode_fin=donnees.periode_fin,
+        net_a_payer=donnees.net_a_payer,
+        indemnite_transport=donnees.indemnite_transport,
+        prime=donnees.prime,
+        gratification=donnees.gratification,
+        parts=donnees.parts,
+        parametres=donnees.parametres.model_dump(mode="json") if donnees.parametres else None,
+        auteur_id=contexte.utilisateur_id,
+    )
+    db.commit()
+    return BulletinLecture.model_validate(bulletin)
 
 
 # --- Bulletins de paie -----------------------------------------------------------

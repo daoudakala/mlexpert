@@ -35,13 +35,24 @@ function racine(entrepriseId: Ref<string | null | undefined>): string {
 export function useListeComptesBancaires(
   entrepriseId: Ref<string | null | undefined>,
   actifsSeulement: Ref<boolean>,
+  exerciceId?: Ref<string | null | undefined>,
 ) {
   return useQuery({
-    queryKey: computed(() => ["comptes-bancaires", entrepriseId.value, actifsSeulement.value]),
+    queryKey: computed(() => [
+      "comptes-bancaires",
+      entrepriseId.value,
+      actifsSeulement.value,
+      exerciceId?.value ?? null,
+    ]),
     queryFn: async () => {
       const { data } = await apiClient.get<CompteBancaireResume[]>(
         `${racine(entrepriseId)}/comptes-bancaires`,
-        { params: { actifs_seulement: actifsSeulement.value } },
+        {
+          params: {
+            actifs_seulement: actifsSeulement.value,
+            ...(exerciceId?.value ? { exercice_id: exerciceId.value } : {}),
+          },
+        },
       );
       return data;
     },

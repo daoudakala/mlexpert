@@ -48,7 +48,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import CheckConstraint, Date, ForeignKey, Numeric, String, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.base import Base
@@ -109,6 +109,32 @@ class RubriquePaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     )
 
 
+class ParametresPaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
+    """Taux, plafonds, barème ITS et réductions pour charges de famille,
+    propres à l'entreprise (une seule ligne par entreprise). Rien n'est codé
+    en dur dans le moteur de calcul : voir `calcul.py`. Les valeurs par
+    défaut y sont un simple point de départ, à confirmer avec le comptable."""
+
+    __tablename__ = "parametres_paie"
+    __table_args__ = (UniqueConstraint("entreprise_id"),)
+
+    cnps_retraite_salarie: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    plafond_retraite: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    cnps_retraite_employeur: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    prestations_familiales: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    maternite: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    accident_travail: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    plafond_pf_maternite_at: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    plafond_exoneration_transport: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    part_patronale_is: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    taxe_apprentissage: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    taxe_formation_continue: Mapped[Decimal] = mapped_column(Numeric(7, 4), nullable=False)
+    # [{"jusqu_a": "75000" | null, "taux": "16"}, ...] dans l'ordre croissant.
+    bareme_its: Mapped[list] = mapped_column(JSONB, nullable=False)
+    # {"2": "11000", ...} : réduction d'ITS par nombre de parts.
+    reduction_parts: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
 class BulletinPaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     __tablename__ = "bulletins_paie"
     __table_args__ = (
@@ -135,6 +161,12 @@ class BulletinPaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     salaire_brut: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=0)
     total_retenues: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=0)
     net_a_payer: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=0)
+    # Charges patronales (information : elles ne figurent pas dans
+    # l'écriture de paie générée) et copie FIGÉE du calcul détaillé
+    # (paramètres utilisés, lignes) pour les bulletins issus du calcul
+    # automatique ; nuls pour les bulletins saisis à la main.
+    charges_employeur: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=0)
+    calcul: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # Renseigné une fois le bulletin validé comptabilisé (voir la note de
     # tête de fichier) — jamais à la création du bulletin.
     ecriture_id: Mapped[uuid.UUID | None] = mapped_column(

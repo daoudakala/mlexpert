@@ -9,7 +9,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.paie.models import BulletinPaie, Employe, LigneBulletin, RubriquePaie
+from app.modules.paie.models import BulletinPaie, Employe, LigneBulletin, ParametresPaie, RubriquePaie
 from app.shared.repository import RepositoryEntreprise
 
 
@@ -49,6 +49,14 @@ class RepositoryRubriquesPaie(RepositoryEntreprise[RubriquePaie]):
             requete = requete.where(RubriquePaie.actif.is_(True))
         requete = requete.order_by(RubriquePaie.code).limit(limite).offset(decalage)
         return list(self.db.scalars(requete).all())
+
+
+class RepositoryParametresPaie(RepositoryEntreprise[ParametresPaie]):
+    modele = ParametresPaie
+
+    def obtenir_unique(self) -> ParametresPaie | None:
+        requete = select(ParametresPaie).where(ParametresPaie.entreprise_id == self.entreprise_id)
+        return self.db.scalars(requete).first()
 
 
 class RepositoryBulletinsPaie(RepositoryEntreprise[BulletinPaie]):

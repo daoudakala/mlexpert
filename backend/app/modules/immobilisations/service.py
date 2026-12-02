@@ -166,6 +166,23 @@ class ResultatConfirmation:
 # (amortissements) et 29 (dépréciations) n'en font pas partie.
 PREFIXES_IMMOBILISATION = tuple(f"2{d}" for d in "1234567")
 
+# Reprise automatique : seuls les comptes amortissables (incorporelles 21,
+# bâtiments/installations 23, matériel 24) ; terrains (22), avances (25) et
+# immobilisations financières (26, 27) ne s'amortissent pas.
+PREFIXES_AMORTISSABLES = ("21", "23", "24")
+JOURNAUX_ACQUISITION = (TypeJournal.ACHATS.value, TypeJournal.OPERATIONS_DIVERSES.value)
+# (préfixe, durée en années) — du plus spécifique au plus général.
+DUREES_PAR_DEFAUT = (
+    ("213", 3),  # logiciels
+    ("21", 5),
+    ("231", 20),  # bâtiments
+    ("232", 10),  # aménagements
+    ("23", 10),
+    ("244", 10),  # matériel et mobilier de bureau
+    ("245", 5),  # matériel de transport
+    ("24", 5),
+)
+
 
 class ServiceImmobilisations:
     def __init__(self, db: Session, entreprise_id: uuid.UUID) -> None:
@@ -232,13 +249,15 @@ class ServiceImmobilisations:
         categorie: str | None = None,
         numero_inventaire: str | None = None,
         fournisseur_id: uuid.UUID | None = None,
+        plan: dict | None = None,
     ) -> Immobilisation:
-        """Mise à jour volontairement limitée aux champs descriptifs : la
-        valeur, la durée, la méthode et les comptes rattachés ne se
-        modifient pas ici — les changer invaliderait un plan
-        d'amortissement déjà généré (voir la note de tête de fichier sur
-        la portée limitée de ce premier passage)."""
+        """Champs descriptifs, plus les paramètres du plan d'amortissement
+        (mise en service, valeur résiduelle, durée, méthode, taux) tant
+        qu'AUCUNE dotation n'est comptabilisée : le plan est alors
+        régénéré. La valeur d'origine et les comptes ne changent jamais ici."""
         immobilisation = self._obtenir_immobilisation_ou_lever(immobilisation_id)
+        if plan:
+            self._modifier_plan(immobilisation, plan, auteur_id=auteur_id)
         if fournisseur_id is not None and self.tiers.obtenir(fournisseur_id) is None:
             raise RessourceIntrouvable("Fournisseur introuvable.")
 
@@ -262,6 +281,40 @@ class ServiceImmobilisations:
             description=f"Modification de l'immobilisation '{immobilisation.libelle}'.",
         )
         return immobilisation
+
+    def _modifier_plan(self, immobilisation: Immobilisation, plan: dict, *, auteur_id: uuid.UUID) -> None:
+        lignes = self.lignes_amortissement.lister_pour_immobilisation(immobilisation.id)
+        if any(l.statut == StatutLigneAmortissement.COMPTABILISE.value for l in lignes):
+            raise ValidationMetier(
+                "Le plan d'amortissement ne peut plus être modifié : au moins une dotation est déjà comptabilisée."
+            )
+        if immobilisation.statut != StatutImmobilisation.EN_SERVICE.value:
+            raise ValidationMetier("Seule une immobilisation en service peut être modifiée.")
+        for cle, valeur in plan.items():
+            if cle == "methode_amortissement" and valeur is not None:
+                valeur = MethodeAmortissement(valeur).value
+            setattr(immobilisation, cle, valeur)
+        if immobilisation.methode_amortissement == MethodeAmortissement.LINEAIRE.value:
+            immobilisation.taux_degressif = None
+        self._valider_donnees_creation(
+            ImmobilisationCreation(
+                libelle=immobilisation.libelle,
+                date_acquisition=immobilisation.date_acquisition,
+                date_mise_en_service=immobilisation.date_mise_en_service,
+                valeur_origine=immobilisation.valeur_origine,
+                duree_amortissement_annees=immobilisation.duree_amortissement_annees,
+                compte_immobilisation_id=immobilisation.compte_immobilisation_id,
+                compte_amortissement_id=immobilisation.compte_amortissement_id,
+                compte_dotation_id=immobilisation.compte_dotation_id,
+                valeur_residuelle=immobilisation.valeur_residuelle,
+                methode_amortissement=MethodeAmortissement(immobilisation.methode_amortissement),
+                taux_degressif=immobilisation.taux_degressif,
+            )
+        )
+        for l in lignes:
+            self.db.delete(l)
+        self.db.flush()
+        self._generer_plan_exercices_existants(immobilisation, auteur_id=auteur_id)
 
     def obtenir_immobilisation(self, immobilisation_id: uuid.UUID) -> Immobilisation:
         return self._obtenir_immobilisation_ou_lever(immobilisation_id)
@@ -303,6 +356,117 @@ class ServiceImmobilisations:
             )
             .order_by(Ecriture.date_ecriture, Ecriture.numero)
         )
+
+    def synchroniser_acquisitions(self, *, auteur_id: uuid.UUID) -> int:
+        """Reprise AUTOMATIQUE, sans confirmation : chaque ligne qui débite un
+        compte amortissable (21, 23 ou 24) dans une écriture VALIDÉE d'un
+        journal d'achats ou d'opérations diverses devient une immobilisation :
+        date d'acquisition = date de l'écriture, valeur d'origine = montant de
+        la ligne, plan (durée, méthode, taux) proposé selon le compte et
+        modifiable ensuite sur la fiche.
+
+        Pas de doublon : une ligne déjà reprise est ignorée ; si l'écriture a
+        été modifiée (lignes remplacées), la fiche existante, retrouvée par
+        l'écriture d'origine et le compte, est simplement rattachée à la
+        nouvelle ligne. Idempotent. Retourne le nombre de fiches créées.
+        Une ligne dont le compte d'amortissement (28x) ou de dotation (681x)
+        n'existe pas dans le plan est laissée de côté (elle reste visible dans
+        « Acquisitions à confirmer »)."""
+        extourne = aliased(Ecriture)
+        requete = (
+            select(LigneEcriture, Ecriture, Compte)
+            .join(Ecriture, Ecriture.id == LigneEcriture.ecriture_id)
+            .join(Compte, Compte.id == LigneEcriture.compte_id)
+            .join(Journal, Journal.id == Ecriture.journal_id)
+            .where(
+                LigneEcriture.entreprise_id == self.entreprise_id,
+                Ecriture.statut == StatutEcriture.VALIDEE.value,
+                Ecriture.ecriture_extournee_id.is_(None),
+                Journal.type_journal.in_(JOURNAUX_ACQUISITION),
+                Compte.classe == CLASSE_COMPTE_IMMOBILISATION,
+                or_(*[Compte.numero.like(f"{p}%") for p in PREFIXES_AMORTISSABLES]),
+                LigneEcriture.debit > 0,
+                ~exists().where(
+                    extourne.ecriture_extournee_id == Ecriture.id,
+                    extourne.statut == StatutEcriture.VALIDEE.value,
+                ),
+                LigneEcriture.id.not_in(select(AcquisitionIgnoree.ligne_ecriture_id)),
+            )
+            .order_by(Ecriture.date_ecriture, Ecriture.numero)
+        )
+        candidates = self.db.execute(requete).all()
+        if not candidates:
+            return 0
+
+        fiches = list(
+            self.db.scalars(
+                select(Immobilisation).where(Immobilisation.entreprise_id == self.entreprise_id)
+            ).all()
+        )
+        lignes_reprises = {f.ligne_acquisition_id for f in fiches if f.ligne_acquisition_id}
+        orphelines: dict[tuple, list[Immobilisation]] = {}
+        for f in fiches:
+            if f.ligne_acquisition_id is None and f.ecriture_acquisition_id is not None:
+                orphelines.setdefault((f.ecriture_acquisition_id, f.compte_immobilisation_id), []).append(f)
+
+        comptes = {c.numero: c for c in self.comptes.lister(actifs_seulement=True, limite=100_000)}
+        crees = 0
+        for ligne, ecriture, compte in candidates:
+            if ligne.id in lignes_reprises:
+                continue
+            en_attente = orphelines.get((ecriture.id, compte.id))
+            if en_attente:
+                fiche = en_attente.pop(0)
+                fiche.ligne_acquisition_id = ligne.id
+                lignes_reprises.add(ligne.id)
+                self.db.flush()
+                continue
+
+            amort = self._suggerer_compte_amortissement(compte.numero, comptes)
+            dotation = self._suggerer_compte_dotation(compte.numero, comptes)
+            if amort is None or dotation is None:
+                continue
+            immobilisation = self.creer_immobilisation(
+                ImmobilisationCreation(
+                    libelle=(ligne.libelle or ecriture.libelle or compte.libelle)[:255],
+                    categorie=compte.libelle[:100],
+                    date_acquisition=ecriture.date_ecriture,
+                    date_mise_en_service=ecriture.date_ecriture,
+                    valeur_origine=ligne.debit,
+                    duree_amortissement_annees=self._duree_par_defaut(compte.numero),
+                    compte_immobilisation_id=compte.id,
+                    compte_amortissement_id=amort.id,
+                    compte_dotation_id=dotation.id,
+                    fournisseur_id=ligne.tiers_id,
+                ),
+                auteur_id=auteur_id,
+            )
+            immobilisation.ligne_acquisition_id = ligne.id
+            immobilisation.ecriture_acquisition_id = ecriture.id
+            lignes_reprises.add(ligne.id)
+            self.db.flush()
+            self._generer_plan_exercices_existants(immobilisation, auteur_id=auteur_id)
+            crees += 1
+        if crees:
+            self.journal_activite.enregistrer(
+                module="immobilisations",
+                type_action=TypeAction.CREER,
+                utilisateur_id=auteur_id,
+                entreprise_id=self.entreprise_id,
+                type_objet="Immobilisation",
+                description=f"Reprise automatique de {crees} immobilisation(s) depuis les écritures d'acquisition.",
+                valeurs_apres={"nombre": crees},
+            )
+        return crees
+
+    @staticmethod
+    def _duree_par_defaut(numero: str) -> int:
+        """Durée d'amortissement proposée (en années), la plus spécifique
+        d'abord ; modifiable ensuite sur la fiche."""
+        for prefixe, duree in DUREES_PAR_DEFAUT:
+            if numero.startswith(prefixe):
+                return duree
+        return 5
 
     def lister_acquisitions_a_confirmer(self) -> list[AcquisitionAConfirmer]:
         comptes = {

@@ -93,6 +93,7 @@ def creer_compte_bancaire(
 def lister_comptes_bancaires(
     entreprise_id: uuid.UUID,
     actifs_seulement: bool = True,
+    exercice_id: uuid.UUID | None = None,
     contexte: ContexteEntreprise = Depends(exiger_permission("compte_bancaire.consulter")),
     db: Session = Depends(get_db),
 ) -> list[CompteBancaireResume]:
@@ -100,7 +101,9 @@ def lister_comptes_bancaires(
     comptable apparaît automatiquement, avec son solde actuel."""
     service = ServiceTresorerie(db, contexte.entreprise_id)
     resume = service.lister_resume(
-        auteur_id=contexte.utilisateur_id, actifs_seulement=actifs_seulement
+        auteur_id=contexte.utilisateur_id,
+        actifs_seulement=actifs_seulement,
+        exercice_id=exercice_id,
     )
     db.commit()  # la synchronisation avec le plan peut avoir créé des comptes
     return [CompteBancaireResume.model_validate(ligne) for ligne in resume]

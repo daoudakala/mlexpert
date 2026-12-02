@@ -102,6 +102,30 @@ function solde(valeur: string | number): string {
   return `${formaterMontant(Math.abs(n))} ${n > 0 ? "D" : "C"}`;
 }
 
+// Couleur d'une pastille de lettrage : une teinte par lettre, pour repérer
+// d'un coup d'œil les lignes qui se lettrent entre elles.
+const TEINTES_LETTRAGE = [
+  "bg-primary/10 text-primary",
+  "bg-success/10 text-success",
+  "bg-warning-bg text-warning",
+  "bg-danger/10 text-danger",
+];
+function teinteLettrage(code: string): string {
+  let h = 0;
+  for (const ch of code) h = (h * 31 + ch.charCodeAt(0)) % 997;
+  return TEINTES_LETTRAGE[h % TEINTES_LETTRAGE.length];
+}
+
+function estCompteTiers(numero: string): boolean {
+  return /^(40|41)/.test(numero);
+}
+
+function classeSolde(valeur: string | number): string {
+  const n = Number(valeur);
+  if (n === 0) return "text-text-muted";
+  return n > 0 ? "text-primary" : "text-success";
+}
+
 function dateAffichee(iso: string): string {
   const [a, m, j] = iso.split("-");
   return `${j}/${m}/${a}`;
@@ -237,27 +261,30 @@ const champ =
     <template v-else-if="grandLivre">
       <!-- Indicateurs -->
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div class="rounded-lg border border-border bg-surface p-4">
+        <div class="rounded-lg border border-border border-l-4 border-l-text-muted bg-surface p-4">
           <p class="text-xs text-text-muted">Écritures affichées</p>
           <p class="mt-1 text-2xl font-semibold tabular-nums text-text">{{ nombreEcritures }}</p>
         </div>
-        <div class="rounded-lg border border-border bg-surface p-4">
+        <div class="rounded-lg border border-border border-l-4 border-l-primary bg-surface p-4">
           <p class="text-xs text-text-muted">Total débit</p>
-          <p class="mt-1 text-2xl font-semibold tabular-nums text-text">
+          <p class="mt-1 text-2xl font-semibold tabular-nums text-primary">
             {{ formaterMontant(grandLivre.total_debit) || "0" }}
           </p>
         </div>
-        <div class="rounded-lg border border-border bg-surface p-4">
+        <div class="rounded-lg border border-border border-l-4 border-l-success bg-surface p-4">
           <p class="text-xs text-text-muted">Total crédit</p>
-          <p class="mt-1 text-2xl font-semibold tabular-nums text-text">
+          <p class="mt-1 text-2xl font-semibold tabular-nums text-success">
             {{ formaterMontant(grandLivre.total_credit) || "0" }}
           </p>
         </div>
-        <div class="rounded-lg border border-border bg-surface p-4">
+        <div
+          class="rounded-lg border border-border border-l-4 bg-surface p-4"
+          :class="nonLettreesTiers > 0 ? 'border-l-warning' : 'border-l-success'"
+        >
           <p class="text-xs text-text-muted">Écritures non lettrées (tiers 40/41)</p>
           <p
             class="mt-1 text-2xl font-semibold tabular-nums"
-            :class="nonLettreesTiers > 0 ? 'text-warning' : 'text-text'"
+            :class="nonLettreesTiers > 0 ? 'text-warning' : 'text-success'"
           >
             {{ nonLettreesTiers }}
           </p>
@@ -277,11 +304,16 @@ const champ =
         :key="c.compte_id"
         class="gl-compte overflow-x-auto rounded-lg border border-border bg-surface"
       >
-        <header class="flex items-center justify-between gap-3 border-b border-border bg-surface-muted px-4 py-2">
-          <h2 class="text-sm font-semibold text-text">
+        <header
+          class="flex items-center justify-between gap-3 border-b border-l-4 border-border border-l-primary bg-primary/5 px-4 py-2"
+        >
+          <h2 class="text-sm font-semibold text-primary">
             <span class="tabular-nums">{{ c.numero }}</span> · {{ c.libelle }}
           </h2>
-          <span class="text-xs text-text-muted">{{ c.lignes.length }} ligne{{ c.lignes.length > 1 ? "s" : "" }}</span>
+          <span class="text-xs text-text-muted">
+            {{ c.lignes.length }} ligne{{ c.lignes.length > 1 ? "s" : "" }} · solde
+            <span class="font-semibold tabular-nums" :class="classeSolde(c.solde_final)">{{ solde(c.solde_final) }}</span>
+          </span>
         </header>
 
         <table class="w-full min-w-[980px] text-sm">
@@ -293,8 +325,8 @@ const champ =
               <th class="px-3 py-2 text-left">Libellé</th>
               <th class="px-3 py-2 text-left">Tiers</th>
               <th class="px-3 py-2 text-left">Lettrage</th>
-              <th class="px-3 py-2 text-right">Débit</th>
-              <th class="px-3 py-2 text-right">Crédit</th>
+              <th class="px-3 py-2 text-right text-primary">Débit</th>
+              <th class="px-3 py-2 text-right text-success">Crédit</th>
               <th class="px-3 py-2 text-right">Solde</th>
             </tr>
           </thead>
@@ -303,7 +335,7 @@ const champ =
               <td class="px-3 py-1.5" colspan="8">Solde antérieur à la période</td>
               <td class="px-3 py-1.5 text-right tabular-nums">{{ solde(c.solde_anterieur) }}</td>
             </tr>
-            <tr v-for="l in c.lignes" :key="l.ligne_ecriture_id">
+            <tr v-for="l in c.lignes" :key="l.ligne_ecriture_id" class="hover:bg-primary/5">
               <td class="whitespace-nowrap px-3 py-1.5">{{ dateAffichee(l.date_ecriture) }}</td>
               <td class="px-3 py-1.5">{{ l.code_journal }}</td>
               <td class="whitespace-nowrap px-3 py-1.5">
@@ -321,22 +353,36 @@ const champ =
               <td class="px-3 py-1.5">
                 <span
                   v-if="l.code_lettrage"
-                  class="inline-block min-w-6 rounded-full bg-primary/10 px-2 py-0.5 text-center text-xs font-semibold text-primary"
+                  class="inline-block min-w-6 rounded-full px-2 py-0.5 text-center text-xs font-semibold"
+                  :class="teinteLettrage(l.code_lettrage)"
                 >
                   {{ l.code_lettrage }}
                 </span>
+                <span
+                  v-else-if="estCompteTiers(c.numero)"
+                  class="inline-block rounded-full bg-warning-bg px-2 py-0.5 text-xs font-medium text-warning"
+                >
+                  à lettrer
+                </span>
               </td>
-              <td class="px-3 py-1.5 text-right tabular-nums">{{ montant(l.debit) }}</td>
-              <td class="px-3 py-1.5 text-right tabular-nums">{{ montant(l.credit) }}</td>
-              <td class="whitespace-nowrap px-3 py-1.5 text-right tabular-nums">{{ solde(l.solde_progressif) }}</td>
+              <td class="px-3 py-1.5 text-right tabular-nums text-primary">{{ montant(l.debit) }}</td>
+              <td class="px-3 py-1.5 text-right tabular-nums text-success">{{ montant(l.credit) }}</td>
+              <td
+                class="whitespace-nowrap px-3 py-1.5 text-right font-medium tabular-nums"
+                :class="classeSolde(l.solde_progressif)"
+              >
+                {{ solde(l.solde_progressif) }}
+              </td>
             </tr>
           </tbody>
-          <tfoot class="bg-surface-muted font-semibold text-text">
-            <tr class="border-t border-border">
+          <tfoot class="bg-primary/10 font-semibold text-text">
+            <tr class="border-t-2 border-primary/40">
               <td class="px-3 py-2" colspan="6">Total du compte {{ c.numero }}</td>
-              <td class="px-3 py-2 text-right tabular-nums">{{ montant(c.total_debit) }}</td>
-              <td class="px-3 py-2 text-right tabular-nums">{{ montant(c.total_credit) }}</td>
-              <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums">{{ solde(c.solde_final) }}</td>
+              <td class="px-3 py-2 text-right tabular-nums text-primary">{{ montant(c.total_debit) }}</td>
+              <td class="px-3 py-2 text-right tabular-nums text-success">{{ montant(c.total_credit) }}</td>
+              <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums" :class="classeSolde(c.solde_final)">
+                {{ solde(c.solde_final) }}
+              </td>
             </tr>
           </tfoot>
         </table>
@@ -347,8 +393,8 @@ const champ =
         class="flex flex-wrap justify-end gap-6 rounded-lg border border-border bg-surface px-4 py-3 text-sm font-semibold text-text"
       >
         <span>Total général</span>
-        <span class="tabular-nums">Débit : {{ formaterMontant(grandLivre.total_debit) }}</span>
-        <span class="tabular-nums">Crédit : {{ formaterMontant(grandLivre.total_credit) }}</span>
+        <span class="tabular-nums text-primary">Débit : {{ formaterMontant(grandLivre.total_debit) }}</span>
+        <span class="tabular-nums text-success">Crédit : {{ formaterMontant(grandLivre.total_credit) }}</span>
       </div>
     </template>
   </div>
@@ -373,6 +419,10 @@ const champ =
   }
   body {
     background: #fff !important;
+  }
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }
 </style>

@@ -317,16 +317,25 @@ class ServiceTresorerie:
         self.db.flush()
         return journal
 
-    def lister_resume(self, *, auteur_id: uuid.UUID, actifs_seulement: bool = True) -> list[dict]:
+    def lister_resume(
+        self,
+        *,
+        auteur_id: uuid.UUID,
+        actifs_seulement: bool = True,
+        exercice_id: uuid.UUID | None = None,
+    ) -> list[dict]:
         """La vue unique : synchronise puis renvoie chaque compte avec son
-        solde actuel (exercice en cours) et son dernier rapprochement."""
+        solde à la fin de l'exercice choisi (à défaut l'exercice en cours)
+        et son dernier rapprochement dans cet exercice. Chaque exercice ne
+        montre que ses propres mouvements ; l'ouverture vient de ses
+        écritures « À nouveau »."""
         self.synchroniser_depuis_plan(auteur_id=auteur_id)
         comptes_bancaires = self.comptes_bancaires.lister(actifs_seulement=actifs_seulement)
         if not comptes_bancaires:
             return []
 
         compte_ids = [c.compte_comptable_id for c in comptes_bancaires]
-        exercice = self._exercice_courant()
+        exercice = self._exercice_choisi(exercice_id)
         soldes: dict[uuid.UUID, tuple[Decimal, int]] = {}
         if exercice is not None:
             requete = (
@@ -351,16 +360,24 @@ class ServiceTresorerie:
             )
             soldes = {cid: (total, nb_an) for cid, total, nb_an in self.db.execute(requete).all()}
 
-        rapprochements = dict(
-            self.db.execute(
-                select(ReleveBancaire.compte_bancaire_id, func.max(LigneReleve.date_operation))
-                .join(LigneReleve, LigneReleve.releve_id == ReleveBancaire.id)
-                .where(
-                    ReleveBancaire.entreprise_id == self.entreprise_id,
-                    LigneReleve.code_lettrage.is_not(None),
-                )
-                .group_by(ReleveBancaire.compte_bancaire_id)
-            ).all()
+        requete_rapp = (
+            select(ReleveBancaire.compte_bancaire_id, func.max(LigneReleve.date_operation))
+            .join(LigneReleve, LigneReleve.releve_id == ReleveBancaire.id)
+            .where(
+                ReleveBancaire.entreprise_id == self.entreprise_id,
+                LigneReleve.code_lettrage.is_not(None),
+            )
+            .group_by(ReleveBancaire.compte_bancaire_id)
+        )
+        if exercice is not None:
+            requete_rapp = requete_rapp.where(
+                LigneReleve.date_operation >= exercice.date_debut,
+                LigneReleve.date_operation <= exercice.date_fin,
+            )
+        rapprochements = dict(self.db.execute(requete_rapp).all())
+        premier_exercice = exercice is None or not any(
+            e.date_debut < exercice.date_debut
+            for e in RepositoryExercice(self.db, self.entreprise_id).lister()
         )
         numeros = dict(
             self.db.execute(select(Compte.id, Compte.numero).where(Compte.id.in_(compte_ids))).all()
@@ -376,9 +393,12 @@ class ServiceTresorerie:
         resume: list[dict] = []
         for cb in comptes_bancaires:
             total, nb_an = soldes.get(cb.compte_comptable_id, (Decimal("0"), 0))
-            # Le solde initial ne compte que si l'exercice n'a pas déjà
-            # repris l'ouverture par une écriture d'à-nouveau.
-            solde = Decimal(total) + (cb.solde_initial if nb_an == 0 else Decimal("0"))
+            # Le solde initial du compte ne sert qu'au tout premier exercice,
+            # et seulement s'il n'a pas déjà son à-nouveau. Les exercices
+            # suivants s'ouvrent uniquement par leurs écritures « À nouveau ».
+            solde = Decimal(total) + (
+                cb.solde_initial if (premier_exercice and nb_an == 0) else Decimal("0")
+            )
             numero = numeros.get(cb.compte_comptable_id)
             resume.append(
                 {
@@ -401,6 +421,14 @@ class ServiceTresorerie:
                 }
             )
         return resume
+
+    def _exercice_choisi(self, exercice_id: uuid.UUID | None):
+        if exercice_id is not None:
+            exercice = RepositoryExercice(self.db, self.entreprise_id).obtenir(exercice_id)
+            if exercice is None:
+                raise RessourceIntrouvable("Exercice introuvable.")
+            return exercice
+        return self._exercice_courant()
 
     def _exercice_courant(self):
         """Exercice contenant la date du jour, à défaut le plus récent

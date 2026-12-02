@@ -35,10 +35,12 @@ from app.modules.exercices.models import StatutExercice
 from app.modules.exercices.repository import RepositoryExercice
 from app.modules.journal_activite.models import TypeAction
 from app.modules.journal_activite.service import ServiceJournalActivite
+from app.modules.paie import calcul as moteur
 from app.modules.paie.models import (
     BulletinPaie,
     Employe,
     LigneBulletin,
+    ParametresPaie,
     RubriquePaie,
     StatutBulletin,
     StatutEmploye,
@@ -48,8 +50,31 @@ from app.modules.paie.repository import (
     RepositoryBulletinsPaie,
     RepositoryEmployes,
     RepositoryLignesBulletin,
+    RepositoryParametresPaie,
     RepositoryRubriquesPaie,
 )
+
+
+# Rubriques créées automatiquement par le calcul de paie (code, libellé, type).
+RUBRIQUES_CALCUL = {
+    "SALBASE": ("Salaire de base", TypeRubriquePaie.GAIN),
+    "TRANSPORT": ("Indemnité de transport", TypeRubriquePaie.GAIN),
+    "PRIME": ("Prime", TypeRubriquePaie.GAIN),
+    "GRATIF": ("Gratification", TypeRubriquePaie.GAIN),
+    "CNPS_RET": ("CNPS retraite (part salariale)", TypeRubriquePaie.RETENUE),
+    "ITS": ("Impôt sur traitements et salaires (ITS)", TypeRubriquePaie.RETENUE),
+}
+
+
+def _json_sur(valeur):
+    """Convertit récursivement les Decimal en chaînes (colonne JSONB)."""
+    if isinstance(valeur, Decimal):
+        return str(valeur)
+    if isinstance(valeur, dict):
+        return {k: _json_sur(v) for k, v in valeur.items()}
+    if isinstance(valeur, list):
+        return [_json_sur(v) for v in valeur]
+    return valeur
 
 
 @dataclass
@@ -76,6 +101,7 @@ class ServicePaie:
         self.rubriques = RepositoryRubriquesPaie(db, entreprise_id)
         self.bulletins = RepositoryBulletinsPaie(db, entreprise_id)
         self.lignes_bulletin = RepositoryLignesBulletin(db, entreprise_id)
+        self.parametres = RepositoryParametresPaie(db, entreprise_id)
         self.exercices = RepositoryExercice(db, entreprise_id)
         self.comptes = RepositoryComptes(db, entreprise_id)
         self.journal_activite = ServiceJournalActivite(db)
@@ -540,6 +566,192 @@ class ServicePaie:
 
     def lister_lignes(self, bulletin_id: uuid.UUID) -> list[LigneBulletin]:
         return self.lignes_bulletin.lister_pour_bulletin(bulletin_id)
+
+    # --- Paramètres et calcul automatique ------------------------------------
+
+    def lire_parametres(self) -> moteur.ParametresCalcul:
+        """Paramètres enregistrés de l'entreprise, ou valeurs par défaut tant
+        que rien n'a été enregistré (la lecture ne crée rien)."""
+        enregistres = self.parametres.obtenir_unique()
+        if enregistres is None:
+            return moteur.ParametresCalcul()
+        donnees = {c: getattr(enregistres, c) for c in moteur.CHAMPS_SCALAIRES}
+        donnees["bareme_its"] = enregistres.bareme_its
+        donnees["reduction_parts"] = enregistres.reduction_parts
+        return moteur.depuis_dict(donnees)
+
+    def enregistrer_parametres(self, donnees: dict, *, auteur_id: uuid.UUID) -> moteur.ParametresCalcul:
+        p = moteur.depuis_dict(donnees)
+        existants = self.parametres.obtenir_unique()
+        if existants is None:
+            existants = ParametresPaie(**self._champs_parametres(p))
+            self.parametres.ajouter(existants)
+        else:
+            for cle, valeur in self._champs_parametres(p).items():
+                setattr(existants, cle, valeur)
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="paie",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="ParametresPaie",
+            objet_id=existants.id,
+            description="Mise à jour des paramètres de paie (taux, plafonds, barème ITS).",
+        )
+        return p
+
+    @staticmethod
+    def _champs_parametres(p: moteur.ParametresCalcul) -> dict:
+        champs = {c: getattr(p, c) for c in moteur.CHAMPS_SCALAIRES}
+        champs["bareme_its"] = [dict(t) for t in p.bareme_its]
+        champs["reduction_parts"] = dict(p.reduction_parts)
+        return champs
+
+    def simuler_bulletin(
+        self,
+        *,
+        net_a_payer: Decimal,
+        indemnite_transport: Decimal,
+        prime: Decimal,
+        gratification: Decimal,
+        parts: Decimal,
+        parametres: dict | None = None,
+    ) -> tuple[dict, moteur.ParametresCalcul]:
+        """Calcule le bulletin SANS rien enregistrer (aperçu en direct).
+        `parametres` permet de calculer avec des valeurs en cours d'édition,
+        non encore enregistrées."""
+        p = moteur.depuis_dict(parametres) if parametres else self.lire_parametres()
+        try:
+            resultat = moteur.calculer(
+                p,
+                net_a_payer=net_a_payer,
+                indemnite_transport=indemnite_transport,
+                prime=prime,
+                gratification=gratification,
+                parts=parts,
+            )
+        except ValueError as e:
+            raise ValidationMetier(str(e)) from e
+        return resultat, p
+
+    def creer_bulletin_calcule(
+        self,
+        *,
+        employe_id: uuid.UUID,
+        exercice_id: uuid.UUID,
+        periode_debut: date,
+        periode_fin: date,
+        net_a_payer: Decimal,
+        indemnite_transport: Decimal,
+        prime: Decimal,
+        gratification: Decimal,
+        parts: Decimal,
+        parametres: dict | None,
+        auteur_id: uuid.UUID,
+    ) -> BulletinPaie:
+        """Enregistre en brouillon un bulletin issu du calcul automatique :
+        les lignes (gains, CNPS, ITS) alimentent les tables habituelles, donc
+        validation et génération d'écriture fonctionnent comme d'ordinaire ;
+        le calcul détaillé et les paramètres utilisés sont figés dans
+        `BulletinPaie.calcul`, pour que le bulletin ne change pas si les
+        paramètres sont modifiés plus tard."""
+        employe = self._obtenir_employe_ou_lever(employe_id)
+        if employe.statut != StatutEmploye.ACTIF.value:
+            raise ValidationMetier("Impossible d'établir un bulletin pour un employé inactif.")
+        exercice = self.exercices.obtenir(exercice_id)
+        if exercice is None:
+            raise RessourceIntrouvable("Exercice introuvable.")
+        if exercice.statut != StatutExercice.OUVERT.value:
+            raise ValidationMetier("Impossible d'établir un bulletin sur un exercice clôturé.")
+        if self.bulletins.obtenir_pour_periode(employe_id, periode_debut, periode_fin) is not None:
+            raise ValidationMetier("Un bulletin existe déjà pour cet employé sur cette période.")
+
+        resultat, p = self.simuler_bulletin(
+            net_a_payer=net_a_payer,
+            indemnite_transport=indemnite_transport,
+            prime=prime,
+            gratification=gratification,
+            parts=parts,
+            parametres=parametres,
+        )
+
+        montants = {
+            "SALBASE": resultat["salaire_base"],
+            "TRANSPORT": indemnite_transport,
+            "PRIME": prime,
+            "GRATIF": gratification,
+            "CNPS_RET": resultat["cnps_salarie"],
+            "ITS": resultat["its_net"],
+        }
+        lignes: list[LigneBulletinSaisie] = []
+        for code, montant in montants.items():
+            if montant <= 0:
+                continue
+            libelle, type_rubrique = RUBRIQUES_CALCUL[code]
+            rubrique = self.rubriques.obtenir_par_code(code)
+            if rubrique is None:
+                rubrique = RubriquePaie(
+                    code=code, libelle=libelle, type_rubrique=type_rubrique.value, actif=True
+                )
+                self.rubriques.ajouter(rubrique)
+                self.db.flush()
+            elif not rubrique.actif:
+                raise ValidationMetier(f"La rubrique '{code}' est désactivée : réactivez-la ou créez-en une autre.")
+            lignes.append(LigneBulletinSaisie(rubrique_id=rubrique.id, montant=montant, libelle=None))
+
+        rubriques_par_id = self._valider_lignes(lignes)
+        salaire_brut, total_retenues = self._totaliser(lignes, rubriques_par_id)
+
+        bulletin = BulletinPaie(
+            employe_id=employe_id,
+            exercice_id=exercice_id,
+            periode_debut=periode_debut,
+            periode_fin=periode_fin,
+            statut=StatutBulletin.BROUILLON.value,
+            salaire_brut=salaire_brut,
+            total_retenues=total_retenues,
+            net_a_payer=salaire_brut - total_retenues,
+            charges_employeur=resultat["total_charges_employeur"],
+            calcul=_json_sur(
+                {
+                    "parametres": p.en_dict(),
+                    "saisie": {
+                        "net_a_payer": net_a_payer,
+                        "indemnite_transport": indemnite_transport,
+                        "prime": prime,
+                        "gratification": gratification,
+                        "parts": parts,
+                    },
+                    "resultat": resultat,
+                }
+            ),
+        )
+        self.bulletins.ajouter(bulletin)
+        self.db.flush()
+        for ligne in lignes:
+            self.lignes_bulletin.ajouter(
+                LigneBulletin(
+                    bulletin_id=bulletin.id,
+                    rubrique_id=ligne.rubrique_id,
+                    libelle=ligne.libelle,
+                    montant=ligne.montant,
+                )
+            )
+        self.journal_activite.enregistrer(
+            module="paie",
+            type_action=TypeAction.CREER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="BulletinPaie",
+            objet_id=bulletin.id,
+            description=(
+                f"Création (calcul automatique) du bulletin de '{employe.nom} {employe.prenom}' "
+                f"pour la période {periode_debut} - {periode_fin}."
+            ),
+            valeurs_apres={"salaire_brut": str(salaire_brut), "net_a_payer": str(bulletin.net_a_payer)},
+        )
+        return bulletin
 
     # --- Aides internes ------------------------------------------------------
 

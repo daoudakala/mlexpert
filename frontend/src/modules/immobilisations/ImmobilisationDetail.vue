@@ -50,7 +50,23 @@ function libelleCompte(id: string | null): string {
 
 // --- Édition des champs descriptifs ---
 
-const formulaireEdition = reactive({ libelle: "", categorie: "", numero_inventaire: "", fournisseur_id: "" });
+const formulaireEdition = reactive({
+  libelle: "",
+  categorie: "",
+  numero_inventaire: "",
+  fournisseur_id: "",
+  date_mise_en_service: "",
+  valeur_residuelle: 0 as number,
+  duree_amortissement_annees: 5 as number,
+  methode_amortissement: "lineaire" as "lineaire" | "degressif",
+  taux_degressif: null as number | null,
+});
+// Le plan ne se modifie que tant qu'aucune dotation n'est comptabilisée.
+const planModifiable = computed(
+  () =>
+    immobilisation.value?.statut === "en_service" &&
+    !(lignes.value ?? []).some((l) => l.statut === "comptabilise"),
+);
 const editionOuverte = ref(false);
 watch(
   immobilisation,
@@ -60,6 +76,11 @@ watch(
     formulaireEdition.categorie = i.categorie ?? "";
     formulaireEdition.numero_inventaire = i.numero_inventaire ?? "";
     formulaireEdition.fournisseur_id = i.fournisseur_id ?? "";
+    formulaireEdition.date_mise_en_service = i.date_mise_en_service;
+    formulaireEdition.valeur_residuelle = Number(i.valeur_residuelle);
+    formulaireEdition.duree_amortissement_annees = i.duree_amortissement_annees;
+    formulaireEdition.methode_amortissement = i.methode_amortissement;
+    formulaireEdition.taux_degressif = i.taux_degressif ? Number(i.taux_degressif) : null;
   },
   { immediate: true },
 );
@@ -74,6 +95,16 @@ async function enregistrerEdition(): Promise<void> {
         categorie: formulaireEdition.categorie || null,
         numero_inventaire: formulaireEdition.numero_inventaire || null,
         fournisseur_id: formulaireEdition.fournisseur_id || null,
+        ...(planModifiable.value
+          ? {
+              date_mise_en_service: formulaireEdition.date_mise_en_service,
+              valeur_residuelle: formulaireEdition.valeur_residuelle,
+              duree_amortissement_annees: formulaireEdition.duree_amortissement_annees,
+              methode_amortissement: formulaireEdition.methode_amortissement,
+              taux_degressif:
+                formulaireEdition.methode_amortissement === "degressif" ? formulaireEdition.taux_degressif : null,
+            }
+          : {}),
       },
     });
     editionOuverte.value = false;
@@ -221,6 +252,46 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
             </select>
           </div>
         </div>
+        <div v-if="planModifiable" class="space-y-4 rounded-md border border-border bg-surface-muted p-4">
+          <p class="text-sm font-medium text-text">Plan d'amortissement</p>
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="mb-1 block text-sm font-medium text-text">Date de mise en service</label>
+              <input v-model="formulaireEdition.date_mise_en_service" type="date" required class="w-full rounded-md border border-border px-3 py-2 text-text" />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-text">Valeur résiduelle</label>
+              <MontantInput v-model="formulaireEdition.valeur_residuelle" />
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-4">
+            <div>
+              <label class="mb-1 block text-sm font-medium text-text">Durée (années)</label>
+              <input v-model.number="formulaireEdition.duree_amortissement_annees" type="number" min="1" max="100" required class="w-full rounded-md border border-border px-3 py-2 text-text" />
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-text">Mode</label>
+              <select v-model="formulaireEdition.methode_amortissement" class="w-full rounded-md border border-border px-3 py-2 text-text">
+                <option value="lineaire">Linéaire</option>
+                <option value="degressif">Dégressif</option>
+              </select>
+            </div>
+            <div>
+              <label class="mb-1 block text-sm font-medium text-text">Taux dégressif (%)</label>
+              <input
+                v-model.number="formulaireEdition.taux_degressif"
+                type="number"
+                step="0.01"
+                min="0.01"
+                max="100"
+                :disabled="formulaireEdition.methode_amortissement !== 'degressif'"
+                :required="formulaireEdition.methode_amortissement === 'degressif'"
+                class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-60"
+              />
+            </div>
+          </div>
+          <p class="text-xs text-text-muted">Enregistrer régénère le plan d'amortissement des exercices ouverts.</p>
+        </div>
         <p v-if="erreurEdition" class="text-sm text-danger">{{ erreurEdition }}</p>
         <div class="flex justify-end gap-2">
           <button type="button" class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted" @click="editionOuverte = false">
@@ -244,6 +315,19 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
           <p class="text-text-muted">Méthode</p>
           <p class="text-text">
             {{ immobilisation.methode_amortissement === "degressif" ? `Dégressif (${immobilisation.taux_degressif}%)` : "Linéaire" }}
+          </p>
+        </div>
+        <div>
+          <p class="text-text-muted">Écriture d'origine</p>
+          <p class="text-text">
+            <router-link
+              v-if="immobilisation.ecriture_acquisition_id"
+              :to="{ name: 'comptabilite.ecriture', params: { id: immobilisation.ecriture_acquisition_id } }"
+              class="text-primary hover:underline"
+            >
+              Voir l'écriture d'acquisition
+            </router-link>
+            <template v-else>Saisie manuelle</template>
           </p>
         </div>
         <div><p class="text-text-muted">Compte immobilisation</p><p class="text-text">{{ libelleCompte(immobilisation.compte_immobilisation_id) }}</p></div>

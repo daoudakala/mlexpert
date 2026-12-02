@@ -9,11 +9,15 @@ ordre qui matérialise le FIFO côté service (voir `ServiceStocks._consommer_fi
 import uuid
 from datetime import date
 
-from sqlalchemy import select
+from decimal import Decimal
+
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.modules.stocks.models import (
     Article,
+    CategorieArticle,
+    TypeMouvement,
     InventairePhysique,
     LigneConsommationLot,
     LotEntreeStock,
@@ -39,8 +43,48 @@ class RepositoryArticles(RepositoryEntreprise[Article]):
         return list(self.db.scalars(requete).all())
 
 
+class RepositoryCategoriesArticle(RepositoryEntreprise[CategorieArticle]):
+    modele = CategorieArticle
+
+    def obtenir_par_nom(self, nom: str) -> CategorieArticle | None:
+        requete = select(CategorieArticle).where(
+            CategorieArticle.entreprise_id == self.entreprise_id, CategorieArticle.nom == nom
+        )
+        return self.db.scalars(requete).first()
+
+    def lister(self, *, limite: int = 500, decalage: int = 0) -> list[CategorieArticle]:
+        requete = (
+            select(CategorieArticle)
+            .where(CategorieArticle.entreprise_id == self.entreprise_id)
+            .order_by(CategorieArticle.nom)
+            .limit(limite)
+            .offset(decalage)
+        )
+        return list(self.db.scalars(requete).all())
+
+
 class RepositoryMouvementsStock(RepositoryEntreprise[MouvementStock]):
     modele = MouvementStock
+
+    def totaux_par_article(self, date_max: date) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
+        """Quantité et valeur de stock de chaque article À UNE DATE : somme
+        des entrées moins somme des sorties dont la date est <= `date_max`.
+        C'est la source de vérité du stock par exercice (la quantité n'est
+        jamais saisie, elle découle des mouvements)."""
+        signe = case((MouvementStock.type_mouvement == TypeMouvement.ENTREE.value, 1), else_=-1)
+        requete = (
+            select(
+                MouvementStock.article_id,
+                func.coalesce(func.sum(signe * MouvementStock.quantite), 0),
+                func.coalesce(func.sum(signe * MouvementStock.cout_total), 0),
+            )
+            .where(
+                MouvementStock.entreprise_id == self.entreprise_id,
+                MouvementStock.date_mouvement <= date_max,
+            )
+            .group_by(MouvementStock.article_id)
+        )
+        return {a: (Decimal(q), Decimal(v)) for a, q, v in self.db.execute(requete).all()}
 
     def lister(
         self,

@@ -11,15 +11,19 @@ import { apiClient } from "@/core/api/client";
 import type { EcritureLecture } from "@/modules/comptabilite/types";
 import type {
   Bulletin,
+  BulletinCalculeCreation,
   BulletinCreation,
+  CalculBulletin,
   BulletinMiseAJourLignes,
   Employe,
   EmployeCreation,
   EmployeMiseAJour,
   GenerationEcritureBulletinDemande,
   LigneBulletin,
+  ParametresPaie,
   RubriquePaie,
   RubriquePaieCreation,
+  SimulationBulletinDemande,
 } from "./types";
 
 function racinePaie(entrepriseId: Ref<string | null | undefined>): string {
@@ -294,4 +298,55 @@ export function useMutationsBulletins(entrepriseId: Ref<string | null | undefine
   });
 
   return { creer, modifier, supprimer, valider, genererEcriture };
+}
+
+// --- Paramètres de paie et calcul automatique ----------------------------------
+
+export function useParametresPaie(entrepriseId: Ref<string | null | undefined>) {
+  return useQuery({
+    queryKey: computed(() => ["parametres-paie", entrepriseId.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<ParametresPaie>(`${racinePaie(entrepriseId)}/parametres`);
+      return data;
+    },
+    enabled: () => !!entrepriseId.value,
+  });
+}
+
+export function useEnregistrerParametresPaie(entrepriseId: Ref<string | null | undefined>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (donnees: ParametresPaie) => {
+      const { data } = await apiClient.put<ParametresPaie>(`${racinePaie(entrepriseId)}/parametres`, donnees);
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["parametres-paie"] }),
+  });
+}
+
+/** Aperçu en direct : le calcul est fait par le backend, qui reste l'unique source des formules. */
+export function useSimulerBulletin(entrepriseId: Ref<string | null | undefined>) {
+  return useMutation({
+    mutationFn: async (donnees: SimulationBulletinDemande) => {
+      const { data } = await apiClient.post<CalculBulletin>(
+        `${racinePaie(entrepriseId)}/bulletins/simulation`,
+        donnees,
+      );
+      return data;
+    },
+  });
+}
+
+export function useCreerBulletinCalcule(entrepriseId: Ref<string | null | undefined>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (donnees: BulletinCalculeCreation) => {
+      const { data } = await apiClient.post<Bulletin>(`${racinePaie(entrepriseId)}/bulletins/calcules`, donnees);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["bulletins"] });
+      queryClient.invalidateQueries({ queryKey: ["rubriques-paie"] });
+    },
+  });
 }

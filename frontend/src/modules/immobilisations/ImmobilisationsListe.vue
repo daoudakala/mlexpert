@@ -22,6 +22,7 @@ const colonnes: ColonneTable<Immobilisation>[] = [
   { cle: "categorie", libelle: "Catégorie" },
   { cle: "valeur_origine", libelle: "Valeur d'origine" },
   { cle: "date_mise_en_service", libelle: "Mise en service" },
+  { cle: "ecriture_acquisition_id", libelle: "Écriture d'origine" },
   { cle: "statut", libelle: "Statut" },
 ];
 
@@ -78,6 +79,10 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
       </div>
     </div>
     <p v-if="erreurExport" class="text-sm text-danger">{{ erreurExport }}</p>
+    <p class="text-xs text-text-muted">
+      Les acquisitions comptabilisées (comptes 21, 23, 24 dans un journal d'achats ou d'opérations diverses)
+      sont reprises automatiquement ici, avec leur plan d'amortissement.
+    </p>
 
     <select v-model="statut" class="rounded-md border border-border px-3 py-2 text-sm text-text">
       <option :value="null">Tous les statuts</option>
@@ -95,6 +100,17 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
     >
       <template #cell-categorie="{ valeur }">{{ valeur ?? "—" }}</template>
       <template #cell-valeur_origine="{ valeur }">{{ formaterMontant(valeur as string) }}</template>
+      <template #cell-ecriture_acquisition_id="{ ligne }">
+        <router-link
+          v-if="ligne.ecriture_acquisition_id"
+          :to="{ name: 'comptabilite.ecriture', params: { id: ligne.ecriture_acquisition_id } }"
+          class="text-primary hover:underline"
+          @click.stop
+        >
+          Voir l'écriture
+        </router-link>
+        <span v-else class="text-text-muted">Saisie manuelle</span>
+      </template>
       <template #cell-statut="{ valeur }">
         <StatutBadge :libelle="libellesStatut[valeur as string]" :tonalite="tonalitesStatut[valeur as string]" />
       </template>
