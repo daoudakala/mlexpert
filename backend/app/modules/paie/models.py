@@ -47,7 +47,7 @@ from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -133,12 +133,25 @@ class ParametresPaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     bareme_its: Mapped[list] = mapped_column(JSONB, nullable=False)
     # {"2": "11000", ...} : réduction d'ITS par nombre de parts.
     reduction_parts: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # V6 : logo de l'en-tête du bulletin, en URL de données (data:image/...;base64,...).
+    logo: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class BulletinPaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     __tablename__ = "bulletins_paie"
     __table_args__ = (
-        UniqueConstraint("employe_id", "periode_debut", "periode_fin"),
+        # V6 : un seul bulletin ACTIF par employé et par période. Un bulletin
+        # annulé (corrigé par un bulletin inverse) et le bulletin inverse
+        # lui-même n'entrent pas dans l'unicité : on peut donc ressaisir un
+        # bulletin corrigé sur la même période.
+        Index(
+            "uq_bulletins_paie_actif",
+            "employe_id",
+            "periode_debut",
+            "periode_fin",
+            unique=True,
+            postgresql_where=text("bulletin_origine_id IS NULL AND est_annule = false"),
+        ),
         CheckConstraint("periode_fin > periode_debut", name="periode_coherente"),
         CheckConstraint("statut IN ('brouillon', 'valide')", name="statut_valide"),
         CheckConstraint("salaire_brut >= 0", name="salaire_brut_positif"),
@@ -172,6 +185,14 @@ class BulletinPaie(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     ecriture_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("ecritures.id", ondelete="SET NULL"), nullable=True
     )
+    # V6 : un bulletin validé ne se modifie ni ne se supprime ; on le corrige
+    # par un BULLETIN INVERSE (mêmes lignes, effet opposé). `bulletin_origine_id`
+    # renseigné = ce bulletin EST un inverse ; `est_annule` = ce bulletin a été
+    # inversé (il ne compte plus, ni dans l'unicité par période ni dans les états).
+    bulletin_origine_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bulletins_paie.id", ondelete="RESTRICT"), nullable=True
+    )
+    est_annule: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
 
 class LigneBulletin(IdentifiantMixin, EntrepriseMixin, Base):

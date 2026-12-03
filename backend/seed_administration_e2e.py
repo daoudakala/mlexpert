@@ -24,12 +24,12 @@ from app.modules.droits.service import CODE_ROLE_ADMINISTRATEUR_PLATEFORME
 
 db = SessionLocal()
 
-suffixe = uuid.uuid4().hex[:6]
+suffixe = uuid.uuid4().hex[:3]
 
 # --- Administrateur plateforme ----------------------------------------------
 
 email_admin = f"admin.{suffixe}@mlexpert.com"
-mot_de_passe_admin = "AdminE2E!2026"
+mot_de_passe_admin = "AdminExpert!2026"
 
 administrateur = Utilisateur(
     email=email_admin, mot_de_passe_hash=hash_password(mot_de_passe_admin),

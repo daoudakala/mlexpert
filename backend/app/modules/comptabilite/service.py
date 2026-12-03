@@ -707,6 +707,65 @@ class ServiceComptabilite:
         )
         return ResultatImportEcritures(ecritures_creees=ecritures_creees, ignorees=ignorees)
 
+    def comptes_utilises(self, compte_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+        """Parmi `compte_ids`, ceux qui portent au moins une ligne d'écriture
+        (brouillon ou validée). Un seul aller-retour base."""
+        if not compte_ids:
+            return set()
+        lignes = self.db.scalars(
+            select(LigneEcriture.compte_id)
+            .where(
+                LigneEcriture.entreprise_id == self.entreprise_id,
+                LigneEcriture.compte_id.in_(compte_ids),
+            )
+            .distinct()
+        )
+        return set(lignes)
+
+    def modifier_extension_compte(
+        self,
+        compte_id: uuid.UUID,
+        *,
+        auteur_id: uuid.UUID,
+        libelle: str | None = None,
+        lettrable: bool | None = None,
+        est_collectif: bool | None = None,
+    ) -> Compte:
+        """V6 : un compte n'est modifiable que s'il ne porte AUCUNE écriture.
+        Seules les extensions de l'entreprise sont modifiables (jamais le
+        référentiel global). Numéro et classe restent figés : pour les
+        changer, supprimer le compte (jamais utilisé) puis le recréer."""
+        compte = self._obtenir_extension_ou_lever(compte_id)
+        if self.comptes_utilises([compte.id]):
+            raise ValidationMetier(
+                f"Le compte {compte.numero} porte déjà des écritures : il ne peut plus être modifié."
+            )
+        nouveau_lettrable = compte.lettrable if lettrable is None else lettrable
+        nouveau_collectif = compte.est_collectif if est_collectif is None else est_collectif
+        _valider_coherence_collectif(est_collectif=nouveau_collectif, lettrable=nouveau_lettrable)
+        avant = {"libelle": compte.libelle, "lettrable": compte.lettrable, "est_collectif": compte.est_collectif}
+        if libelle is not None:
+            compte.libelle = libelle.strip()
+        compte.lettrable = nouveau_lettrable
+        compte.est_collectif = nouveau_collectif
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Compte",
+            objet_id=compte.id,
+            description=f"Modification du compte {compte.numero}.",
+            valeurs_avant=avant,
+            valeurs_apres={
+                "libelle": compte.libelle,
+                "lettrable": compte.lettrable,
+                "est_collectif": compte.est_collectif,
+            },
+        )
+        return compte
+
     def desactiver_extension_compte(self, compte_id: uuid.UUID, *, auteur_id: uuid.UUID) -> None:
         """Ne peut désactiver qu'une extension de CETTE entreprise, jamais
         un compte du référentiel global (voir `_obtenir_extension_ou_lever`)."""
@@ -1545,19 +1604,15 @@ class ServiceComptabilite:
         exercice_id: uuid.UUID,
         *,
         auteur_id: uuid.UUID,
-        regenerer: bool = False,
-        motif: str | None = None,
+        regenerer: bool = False,  # conservé pour compatibilité : on écrase toujours
+        motif: str | None = None,  # conservé pour compatibilité : plus exigé
     ) -> Ecriture:
-        """Voir `_generer_a_nouveaux`. `regenerer=True` (avec un `motif`
-        obligatoire) extourne les à-nouveaux déjà générés puis en crée de
-        nouveaux ; l'opération est tracée dans le journal d'activité."""
-        if regenerer and not (motif and len(motif.strip()) >= 5):
-            raise ValidationMetier("Un motif (5 caractères minimum) est obligatoire pour régénérer.")
+        """Voir `_generer_a_nouveaux`. V6 : si des à-nouveaux existent déjà pour
+        l'exercice, ils sont SUPPRIMÉS puis recréés à partir des soldes de
+        clôture de l'exercice précédent (plus de motif, plus d'extourne)."""
         self._ran_interne = True
         try:
-            return self._generer_a_nouveaux(
-                exercice_id, auteur_id=auteur_id, regenerer=regenerer, motif=(motif or "").strip()
-            )
+            return self._generer_a_nouveaux(exercice_id, auteur_id=auteur_id)
         finally:
             self._ran_interne = False
 
@@ -1583,71 +1638,68 @@ class ServiceComptabilite:
         self.journaux.ajouter(journal)
         return journal
 
-    def _generer_a_nouveaux(
-        self, exercice_id: uuid.UUID, *, auteur_id: uuid.UUID, regenerer: bool, motif: str
-    ) -> Ecriture:
+    def _supprimer_a_nouveaux_existants(
+        self, exercice: Exercice, journal: Journal, *, auteur_id: uuid.UUID
+    ) -> int:
+        """Supprime (définitivement) les écritures d'à-nouveaux de l'exercice.
+        Les lettrages portés par leurs lignes sont annulés pour TOUT le groupe
+        de même lettre (sinon les lignes restantes seraient lettrées sans
+        contrepartie). Renvoie le nombre d'écritures supprimées."""
+        anciennes = self.ecritures.lister(journal_id=journal.id, exercice_id=exercice.id, limite=10000)
+        if not anciennes:
+            return 0
+        self._verifier_exercice_ouvert(exercice)
+        lettres: set[tuple[uuid.UUID, str]] = set()
+        for ancienne in anciennes:
+            for ligne in self.lignes_ecriture.lister_pour_ecriture(ancienne.id):
+                if ligne.code_lettrage:
+                    lettres.add((ligne.compte_id, ligne.code_lettrage))
+        for compte_id, code in lettres:
+            for ligne in self.lignes_ecriture.lister_par_code_lettrage(code):
+                if ligne.compte_id == compte_id:
+                    ligne.code_lettrage = None
+        self.db.flush()
+        for ancienne in anciennes:
+            self.db.delete(ancienne)  # les lignes suivent par ondelete=CASCADE
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.SUPPRIMER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Ecriture",
+            description=(
+                f"Suppression de {len(anciennes)} écriture(s) d'à-nouveaux de l'exercice "
+                f"{exercice.date_debut} avant régénération."
+            ),
+            valeurs_apres={"exercice_id": str(exercice.id), "ecritures_supprimees": len(anciennes)},
+        )
+        return len(anciennes)
+
+    def _generer_a_nouveaux(self, exercice_id: uuid.UUID, *, auteur_id: uuid.UUID) -> Ecriture:
         """Crée et valide une écriture qui reporte, compte par compte, le
         solde de clôture des comptes de bilan de l'exercice précédent vers
-        l'exercice `exercice_id` — dans le journal des à-nouveaux (« AN »), créé à la
-        demande s'il n'existe pas encore.
+        l'exercice `exercice_id`, dans le journal des à-nouveaux (« AN »), créé
+        à la demande. Si des à-nouveaux existent déjà pour cet exercice, ils
+        sont d'abord supprimés (V6 : « supprime et récrée »).
 
-        Refuse si l'exercice précédent n'est pas défini ou pas clôturé
-        (rien à reporter de façon fiable), et si les à-nouveaux de cet
-        exercice ont déjà été générés (pas de double report silencieux :
-        l'appelant doit explicitement supprimer l'écriture existante —
-        via `supprimer_ecriture`, tant qu'elle est en brouillon — avant
-        d'en regénérer une, mais ici elle est validée directement, donc
-        passerait par une extourne)."""
+        Refuse si l'exercice précédent n'est pas défini ou pas clôturé, ou si
+        l'exercice cible est clôturé."""
         exercice = self._obtenir_exercice_ou_lever(exercice_id)
         precedent = self._trouver_exercice_precedent(exercice)
         if precedent is None:
             raise ValidationMetier("Cet exercice n'a pas d'exercice précédent défini.")
         if exercice.exercice_precedent_id != precedent.id:
-            # Exercice créé à la main, sans lien : on le rattache à l'exercice
-            # qui le précède dans le temps.
             exercice.exercice_precedent_id = precedent.id
             self.db.flush()
         if precedent.statut != StatutExercice.CLOTURE.value:
             raise ValidationMetier(
                 "L'exercice précédent doit être clôturé avant de générer les à-nouveaux."
             )
+        self._verifier_exercice_ouvert(exercice)
 
         journal = self._journal_a_nouveaux()
-
-        deja_generees = self.ecritures.lister(journal_id=journal.id, exercice_id=exercice_id, limite=1)
-        if deja_generees and not regenerer:
-            raise Conflit(
-                "Les à-nouveaux de cet exercice ont déjà été générés. Pour les refaire, "
-                "utilise la régénération (motif obligatoire, opération tracée)."
-            )
-        if regenerer:
-            if not deja_generees:
-                raise ValidationMetier("Aucun à-nouveau généré à régénérer pour cet exercice.")
-            for ancienne in self.ecritures.lister(
-                journal_id=journal.id, exercice_id=exercice_id, limite=1000
-            ):
-                if ancienne.ecriture_extournee_id is not None:
-                    continue
-                if ancienne.statut != StatutEcriture.VALIDEE.value:
-                    continue
-                if self.lister_extournant(ancienne.id):
-                    continue
-                extourne = self.extourner_ecriture(
-                    ancienne.id,
-                    auteur_id=auteur_id,
-                    date_ecriture=exercice.date_debut,
-                    libelle=f"Annulation des à-nouveaux (régénération) — {motif}",
-                )
-                self.valider_ecriture(extourne.id, auteur_id=auteur_id)
-            self.journal_activite.enregistrer(
-                module="comptabilite",
-                type_action=TypeAction.ANNULER,
-                utilisateur_id=auteur_id,
-                entreprise_id=self.entreprise_id,
-                type_objet="Ecriture",
-                description=f"Régénération des à-nouveaux de l'exercice {exercice.date_debut} — motif : {motif}",
-                valeurs_apres={"exercice_id": str(exercice_id), "motif": motif},
-            )
+        regenere = self._supprimer_a_nouveaux_existants(exercice, journal, auteur_id=auteur_id) > 0
 
         reporting = RepositoryReporting(self.db, self.entreprise_id)
         # Solde (débit - crédit) de chaque compte de bilan à reporter.
@@ -1691,7 +1743,7 @@ class ServiceComptabilite:
             date_ecriture=exercice.date_debut,
             libelle=(
                 f"À-nouveaux — report de l'exercice {precedent.date_debut.year}"
-                + (" (régénéré)" if regenerer else "")
+                + (" (régénéré)" if regenere else "")
             ),
             lignes=lignes,
         )
@@ -1771,16 +1823,16 @@ class ServiceComptabilite:
                 "Aucun exercice suivant : crée-le, puis génère les à-nouveaux depuis la liste des exercices."
             )
             return resultat
-        journal = self._journal_a_nouveaux(creer=False)
-        if journal is not None and self.ecritures.lister(
-            journal_id=journal.id, exercice_id=suivant.id, limite=1
-        ):
-            resultat.avertissement = "Les à-nouveaux de l'exercice suivant existaient déjà : conservés."
-            return resultat
+        # V6 : des à-nouveaux déjà présents sont écrasés (supprimés puis recréés).
+        # Point de sauvegarde : si la régénération échoue, l'ancien report
+        # reste intact et la clôture, elle, est conservée.
+        savepoint = self.db.begin_nested()
         try:
             self.generer_a_nouveaux(suivant.id, auteur_id=auteur_id)
+            savepoint.commit()
             resultat.a_nouveaux_generes = True
         except ValidationMetier as erreur:
+            savepoint.rollback()
             resultat.avertissement = f"À-nouveaux non générés : {erreur}"
         return resultat
 
@@ -2012,8 +2064,8 @@ class ServiceComptabilite:
         return self.ecritures.lister_extournant(ecriture_id)
 
     # --- Lettrage manuel (cahier, section 8.2) ------------------------------
-    # Rapproche entre elles des lignes d'un même compte lettrable (compte
-    # général lettrable ou compte collectif de tiers comme 411/401) qui
+    # Rapproche entre elles des lignes d'un même compte (compte général, ou
+    # compte collectif de tiers comme 411/401 — tiers alors obligatoire) qui
     # s'annulent — typiquement une facture et son règlement. Même principe
     # que le rapprochement bancaire de `tresorerie` (même colonne
     # `code_lettrage`, même convention de code aléatoire), mais ICI les deux
@@ -2027,9 +2079,11 @@ class ServiceComptabilite:
         tiers_id: uuid.UUID | None = None,
         lettrees: bool | None = None,
     ) -> list[LigneLettrage]:
+        # V6 : tout compte général peut être lettré (plus d'exigence du
+        # drapeau « lettrable », absent des plans importés) ; seuls les
+        # comptes de gestion (classes 6 et 7) n'ont pas de sens ici.
         compte = self._obtenir_compte_ou_lever(compte_id)
-        if not compte.lettrable:
-            raise ValidationMetier(f"Le compte {compte.numero} n'est pas lettrable.")
+        self._verifier_compte_lettrable(compte)
         resultats = self.lignes_ecriture.lister_pour_lettrage(
             compte_id, tiers_id=tiers_id, lettrees=lettrees
         )
@@ -2063,6 +2117,14 @@ class ServiceComptabilite:
             )
             for ligne, date_ecriture, numero, reference_piece, libelle_ecriture in resultats
         ]
+
+    @staticmethod
+    def _verifier_compte_lettrable(compte: Compte) -> None:
+        if compte.classe in (6, 7):
+            raise ValidationMetier(
+                f"Le compte {compte.numero} est un compte de gestion (classe {compte.classe}) : "
+                "il ne se lettre pas."
+            )
 
     @staticmethod
     def _lettre_depuis_rang(rang: int) -> str:
@@ -2104,8 +2166,7 @@ class ServiceComptabilite:
 
         premiere = lignes[0]
         compte = self._obtenir_compte_ou_lever(premiere.compte_id)
-        if not compte.lettrable:
-            raise ValidationMetier(f"Le compte {compte.numero} n'est pas lettrable.")
+        self._verifier_compte_lettrable(compte)
 
         journaux_distincts: set[uuid.UUID] = set()
         for ligne in lignes:

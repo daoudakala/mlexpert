@@ -38,6 +38,14 @@ class CompteCreation(BaseModel):
         return self
 
 
+class CompteModification(BaseModel):
+    """V6 : modification d'une extension qui ne porte aucune écriture."""
+
+    libelle: str | None = Field(default=None, min_length=2, max_length=255)
+    lettrable: bool | None = None
+    est_collectif: bool | None = None
+
+
 class CompteLecture(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -53,6 +61,9 @@ class CompteLecture(BaseModel):
     entreprise_id: uuid.UUID | None
     compte_parent_id: uuid.UUID | None
     cree_le: datetime
+    # V6 : vrai si le compte porte au moins une écriture (donc non
+    # modifiable / non supprimable). Renseigné par la route de liste.
+    utilise: bool = False
 
 
 class CompteImportIgnore(BaseModel):
@@ -278,7 +289,6 @@ class LigneLettrageLecture(BaseModel):
     credit: Decimal
     tiers_id: uuid.UUID | None
     code_lettrage: str | None
-    code_journal: str | None = None
 
 
 class LettrageDemande(BaseModel):
@@ -291,17 +301,6 @@ class LettrageReponse(BaseModel):
 
 class DelettrageDemande(BaseModel):
     code_lettrage: str = Field(min_length=1, max_length=20)
-    # Une lettre n'est unique que par compte : à préciser pour annuler.
-    compte_id: uuid.UUID | None = None
-
-
-class LettrageAutomatiqueDemande(BaseModel):
-    tiers_id: uuid.UUID | None = None
-
-
-class LettrageAutomatiqueReponse(BaseModel):
-    lettrages_crees: int
-    codes: list[str]
 
 
 class EcritureCreation(BaseModel):

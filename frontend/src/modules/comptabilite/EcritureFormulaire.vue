@@ -250,7 +250,39 @@ function recalculerContrepartie(): void {
 
 watch(() => formulaire.lignes, recalculerContrepartie, { deep: true });
 
+// --- V6 : compte du journal de banque / caisse en contrepartie ----------------
+// Pour une NOUVELLE écriture dans un journal de banque ou de caisse, la ligne
+// de contrepartie (la dernière, équilibrée automatiquement) porte d'office le
+// compte de trésorerie du journal. La personne saisit les autres lignes ; elle
+// peut encore changer ce compte à la main.
+const compteTresorerieJournal = computed(() =>
+  estTresorerie.value && !enEdition.value ? (journalCourant.value?.compte_tresorerie_id ?? "") : "",
+);
+let dernierCompteAuto = "";
+
+function appliquerCompteTresorerie(): void {
+  if (enEdition.value || formulaire.lignes.length === 0) return;
+  const derniere = formulaire.lignes[formulaire.lignes.length - 1];
+  const cible = compteTresorerieJournal.value;
+  // On ne remplace jamais un compte choisi à la main : seulement une ligne
+  // vide ou portant encore le compte posé automatiquement.
+  if (derniere.compte_id === "" || derniere.compte_id === dernierCompteAuto) {
+    derniere.compte_id = cible;
+  }
+  dernierCompteAuto = cible;
+}
+
+watch([compteTresorerieJournal, () => formulaire.lignes.length], appliquerCompteTresorerie, {
+  immediate: true,
+  flush: "post",
+});
+
 function ajouterLigne(): void {
+  // Le compte de trésorerie suit la nouvelle dernière ligne (contrepartie).
+  const avantDerniere = formulaire.lignes[formulaire.lignes.length - 1];
+  if (avantDerniere && dernierCompteAuto && avantDerniere.compte_id === dernierCompteAuto) {
+    avantDerniere.compte_id = "";
+  }
   formulaire.lignes.push(ligneVide());
   contrepartieAuto.value = true;
   derniereValeurAuto = null;
@@ -285,6 +317,8 @@ function reinitialiserSaisie(): void {
   formulaire.lignes = [ligneVide(), ligneVide()];
   contrepartieAuto.value = true;
   derniereValeurAuto = null;
+  dernierCompteAuto = "";
+  appliquerCompteTresorerie();
 }
 
 const enEnvoi = computed(() => creer.isPending.value || modifier.isPending.value);

@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useAuth } from "@/core/auth/useAuth";
-import MenuLateral from "@/layouts/MenuLateral.vue";
+import MenuLateral from "@/core/ui/MenuLateral.vue";
 import SelecteurExercice from "@/core/ui/SelecteurExercice.vue";
 import NotificationCloche from "@/modules/notifications/NotificationCloche.vue";
 
@@ -47,6 +47,14 @@ function surChangementEntreprise(evenement: Event): void {
   // l'accueil plutôt que de laisser une page afficher des données d'une
   // autre entreprise un court instant.
   router.push({ name: "accueil" });
+}
+
+// Bouton « Retour » global : visible sur toutes les pages sauf l'accueil.
+// Sans historique (page ouverte directement), on retombe sur l'accueil.
+const peutRetourner = computed(() => route.name !== "accueil");
+function retour(): void {
+  if (window.history.state?.back) router.back();
+  else router.push({ name: "accueil" });
 }
 
 async function surDeconnexion(): Promise<void> {
@@ -160,6 +168,17 @@ async function surDeconnexion(): Promise<void> {
       </header>
 
       <main class="flex-1 p-4 sm:p-6">
+        <button
+          v-if="peutRetourner"
+          type="button"
+          class="mb-3 inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-sm text-text hover:bg-surface-muted"
+          @click="retour"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4">
+            <path d="M12 4 6 10l6 6" />
+          </svg>
+          Retour
+        </button>
         <router-view />
       </main>
     </div>

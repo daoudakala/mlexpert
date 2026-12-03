@@ -42,14 +42,14 @@ def exporter_immobilisations(
         feuille,
         colonnes=[
             "N° d'inventaire", "Libellé", "Catégorie", "Date d'acquisition", "Mise en service",
-            "Valeur d'origine", "Valeur résiduelle", "Durée (ans)", "Méthode", "Taux dégressif (%)",
+            "Valeur d'origine", "Durée (ans)", "Méthode", "Taux dégressif (%)",
             "Compte d'immobilisation", "Compte d'amortissement", "Compte de dotation", "Statut",
             "Date de sortie", "Prix de cession", "VNC à la sortie", "Plus/moins-value",
         ],
         lignes=[
             [
                 i.numero_inventaire or "", i.libelle, i.categorie or "", i.date_acquisition,
-                i.date_mise_en_service, i.valeur_origine, i.valeur_residuelle,
+                i.date_mise_en_service, i.valeur_origine,
                 i.duree_amortissement_annees, METHODES.get(i.methode_amortissement, i.methode_amortissement),
                 i.taux_degressif, numeros.get(i.compte_immobilisation_id, ""),
                 numeros.get(i.compte_amortissement_id, ""), numeros.get(i.compte_dotation_id, ""),

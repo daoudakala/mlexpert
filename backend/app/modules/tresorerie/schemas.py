@@ -61,6 +61,8 @@ class CompteBancaireResume(CompteBancaireLecture):
     numero_compte_comptable: str | None = None
     journal_code: str | None = None
     type_compte: str = "banque"  # banque | caisse
+    # V6 : solde d'ouverture de l'exercice choisi (à-nouveaux au 01/01/N).
+    solde_ouverture: Decimal = Decimal("0")
     solde_actuel: Decimal = Decimal("0")
     dernier_rapprochement: date | None = None
 

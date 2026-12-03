@@ -70,6 +70,9 @@ class RepositoryBulletinsPaie(RepositoryEntreprise[BulletinPaie]):
             BulletinPaie.employe_id == employe_id,
             BulletinPaie.periode_debut == periode_debut,
             BulletinPaie.periode_fin == periode_fin,
+            # V6 : seul le bulletin ACTIF compte (ni inverse, ni annulé).
+            BulletinPaie.bulletin_origine_id.is_(None),
+            BulletinPaie.est_annule.is_(False),
         )
         return self.db.scalars(requete).first()
 

@@ -13,6 +13,7 @@ c'est une liste de (rubrique, montant) à revalider et retotaliser.
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -141,6 +142,9 @@ class BulletinLecture(BaseModel):
     cree_le: datetime
     charges_employeur: Decimal = Decimal("0")
     calcul: dict | None = None
+    # V6 : bulletin inverse (pointe vers le bulletin corrigé) / bulletin annulé.
+    bulletin_origine_id: uuid.UUID | None = None
+    est_annule: bool = False
 
 
 class GenerationEcritureBulletinDemande(BaseModel):
@@ -199,12 +203,29 @@ class ParametresPaieDonnees(BaseModel):
         return valeurs
 
 
+class PrimeSaisie(BaseModel):
+    """V6 : une prime facultative, en F CFA ou en % du salaire de base."""
+
+    code: Literal["prime", "gratification", "anciennete", "salissure", "tenue", "heures_sup", "autres"]
+    valeur: Decimal = Field(default=Decimal("0"), ge=0)
+    en_pourcent: bool = False
+    imposable: bool = True
+
+    @model_validator(mode="after")
+    def verifier_taux(self) -> "PrimeSaisie":
+        if self.en_pourcent and self.valeur > 100:
+            raise ValueError("Un pourcentage ne peut pas dépasser 100.")
+        return self
+
+
 class SimulationBulletinDemande(BaseModel):
     net_a_payer: Decimal = Field(ge=0)
     indemnite_transport: Decimal = Field(default=Decimal("0"), ge=0)
+    # Anciens champs (montants en F, imposables), conservés pour compatibilité.
     prime: Decimal = Field(default=Decimal("0"), ge=0)
     gratification: Decimal = Field(default=Decimal("0"), ge=0)
-    parts: Decimal = Field(default=Decimal("1"), ge=1, le=10)
+    primes: list[PrimeSaisie] = Field(default_factory=list, max_length=7)
+    parts: Decimal = Field(default=Decimal("1"), ge=1, le=5)
     # Facultatif : calcul « à blanc » avec des paramètres en cours d'édition.
     parametres: ParametresPaieDonnees | None = None
 
@@ -232,15 +253,95 @@ class LigneCalculLecture(BaseModel):
     type_ligne: str
 
 
+class PrimeCalculLecture(BaseModel):
+    code: str
+    libelle: str
+    montant: Decimal
+    en_pourcent: bool
+    valeur: Decimal
+    imposable: bool
+
+
 class CalculBulletinLecture(BaseModel):
     salaire_base: Decimal
     brut_imposable: Decimal
     net_a_payer: Decimal
     net_cible: Decimal
+    # V6 : net obtenu − net souhaité (0 si exact) ; l'écran affiche
+    # « Écart de X F avec le net demandé » quand il n'est pas nul.
+    ecart: Decimal = Decimal("0")
     total_gains: Decimal
     total_retenues: Decimal
     total_charges_employeur: Decimal
     cout_total_employeur: Decimal
     cnps_salarie: Decimal
+    its_brut: Decimal = Decimal("0")
+    reduction: Decimal = Decimal("0")
     its_net: Decimal
+    transport_exonere: Decimal = Decimal("0")
+    transport_imposable: Decimal = Decimal("0")
+    primes: list[PrimeCalculLecture] = Field(default_factory=list)
+    primes_non_imposables: Decimal = Decimal("0")
     lignes: list[LigneCalculLecture]
+
+
+
+# --- V6 : logo et récapitulatif annuel -------------------------------------------
+
+
+class LogoEcriture(BaseModel):
+    logo: str  # URL de données (data:image/png|jpeg|webp;base64,...)
+
+
+class LogoLecture(BaseModel):
+    logo: str | None = None  # URL de données (data:image/...;base64,...)
+
+
+class RecapSalairesLigne(BaseModel):
+    employe_id: uuid.UUID
+    matricule: str
+    nom: str
+    poste: str | None = None
+    nb_bulletins: int
+    salaire_brut: Decimal
+    brut_imposable: Decimal
+    cnps_salarie: Decimal
+    its_net: Decimal
+    total_retenues: Decimal
+    net_a_payer: Decimal
+    charges_employeur: Decimal
+    cout_total_employeur: Decimal
+
+
+class RecapSalairesDetail(BaseModel):
+    employe_id: uuid.UUID
+    matricule: str
+    nom: str
+    periode_debut: date
+    periode_fin: date
+    salaire_brut: Decimal
+    brut_imposable: Decimal
+    cnps_salarie: Decimal
+    its_net: Decimal
+    total_retenues: Decimal
+    net_a_payer: Decimal
+    charges_employeur: Decimal
+
+
+class RecapSalairesTotaux(BaseModel):
+    nb_bulletins: int
+    salaire_brut: Decimal
+    brut_imposable: Decimal
+    cnps_salarie: Decimal
+    its_net: Decimal
+    total_retenues: Decimal
+    net_a_payer: Decimal
+    charges_employeur: Decimal
+    cout_total_employeur: Decimal
+
+
+class RecapSalairesLecture(BaseModel):
+    exercice_id: uuid.UUID
+    lignes: list[RecapSalairesLigne]
+    detail: list[RecapSalairesDetail]
+    totaux: RecapSalairesTotaux

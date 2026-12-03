@@ -325,6 +325,11 @@ const router = createRouter({
           component: () => import("@/modules/paie/RubriquesListe.vue"),
           meta: { permission: "rubrique_paie.consulter" },
         },
+        { path: "bulletins/:id/impression", name: "paie.bulletin.impression", 
+          component: () => import("@/modules/paie/BulletinImprimable.vue") 
+        },
+        { path: "recapitulatif-annuel", name: "paie.recapitulatif", 
+          component: () => import("@/modules/paie/RecapitulatifAnnuel.vue") },
         {
           path: "paie/bulletins",
           name: "paie.bulletins",

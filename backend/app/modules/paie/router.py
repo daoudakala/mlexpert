@@ -9,15 +9,21 @@ logique seulement, comme `RubriquePaie.actif` — voir `service.py`) ni
 pour un employé (désactivation via `date_sortie`, réactivable).
 """
 
+import base64
 import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import ContexteEntreprise, exiger_permission
 from app.core.database import get_db
 from app.modules.comptabilite.schemas import EcritureLecture
+from app.core.exceptions import RessourceIntrouvable, ValidationMetier
+from app.modules.paie.export import exporter_recapitulatif
 from app.modules.paie.schemas import (
+    LogoEcriture,
+    LogoLecture,
+    RecapSalairesLecture,
     BulletinCalculeCreation,
     BulletinCreation,
     BulletinLecture,
@@ -293,6 +299,7 @@ def simuler_bulletin(
         prime=donnees.prime,
         gratification=donnees.gratification,
         parts=donnees.parts,
+        primes=[pr.model_dump() for pr in donnees.primes],
         parametres=donnees.parametres.model_dump(mode="json") if donnees.parametres else None,
     )
     return CalculBulletinLecture.model_validate(resultat)
@@ -320,6 +327,7 @@ def creer_bulletin_calcule(
         prime=donnees.prime,
         gratification=donnees.gratification,
         parts=donnees.parts,
+        primes=[pr.model_dump(mode="json") for pr in donnees.primes],
         parametres=donnees.parametres.model_dump(mode="json") if donnees.parametres else None,
         auteur_id=contexte.utilisateur_id,
     )
@@ -446,6 +454,25 @@ def valider_bulletin(
 
 
 @router.post(
+    "/entreprises/{entreprise_id}/bulletins/{bulletin_id}/inverse",
+    response_model=BulletinLecture,
+    status_code=status.HTTP_201_CREATED,
+)
+def creer_bulletin_inverse(
+    entreprise_id: uuid.UUID,
+    bulletin_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("bulletin.valider")),
+    db: Session = Depends(get_db),
+) -> BulletinLecture:
+    """V6 : corrige un bulletin validé par un bulletin inverse (tracé). Même
+    permission que la validation (`bulletin.valider`) : pas de nouveau code."""
+    service = ServicePaie(db, contexte.entreprise_id)
+    inverse = service.creer_bulletin_inverse(bulletin_id, auteur_id=contexte.utilisateur_id)
+    db.commit()
+    return BulletinLecture.model_validate(inverse)
+
+
+@router.post(
     "/entreprises/{entreprise_id}/bulletins/{bulletin_id}/generer-ecriture",
     response_model=EcritureLecture,
     status_code=status.HTTP_201_CREATED,
@@ -466,3 +493,87 @@ def generer_ecriture_bulletin(
     )
     db.commit()
     return EcritureLecture.model_validate(ecriture)
+
+
+# --- Logo des bulletins (V6) ---------------------------------------------------
+
+
+@router.get("/entreprises/{entreprise_id}/logo", response_model=LogoLecture)
+def lire_logo(
+    entreprise_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("bulletin.consulter")),
+    db: Session = Depends(get_db),
+) -> LogoLecture:
+    return LogoLecture(logo=ServicePaie(db, contexte.entreprise_id).lire_logo())
+
+
+@router.put("/entreprises/{entreprise_id}/logo", response_model=LogoLecture)
+def enregistrer_logo(
+    entreprise_id: uuid.UUID,
+    donnees: LogoEcriture,
+    contexte: ContexteEntreprise = Depends(exiger_permission("rubrique_paie.modifier")),
+    db: Session = Depends(get_db),
+) -> LogoLecture:
+    """Reçoit le logo en URL de données (`data:image/png;base64,...`)."""
+    entete, separateur, corps = donnees.logo.partition(",")
+    if not separateur or not entete.startswith("data:") or not entete.endswith(";base64"):
+        raise ValidationMetier("Logo invalide : image encodée en base64 attendue.")
+    type_mime = entete[len("data:") : -len(";base64")]
+    try:
+        contenu = base64.b64decode(corps, validate=True)
+    except ValueError as e:
+        raise ValidationMetier("Logo invalide : encodage base64 incorrect.") from e
+    service = ServicePaie(db, contexte.entreprise_id)
+    logo = service.enregistrer_logo(
+        contenu=contenu, type_mime=type_mime, auteur_id=contexte.utilisateur_id
+    )
+    db.commit()
+    return LogoLecture(logo=logo)
+
+
+@router.delete("/entreprises/{entreprise_id}/logo", status_code=status.HTTP_204_NO_CONTENT)
+def supprimer_logo(
+    entreprise_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("rubrique_paie.modifier")),
+    db: Session = Depends(get_db),
+) -> Response:
+    ServicePaie(db, contexte.entreprise_id).supprimer_logo(auteur_id=contexte.utilisateur_id)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- État récapitulatif annuel des salaires (V6) ---------------------------------
+
+
+@router.get("/entreprises/{entreprise_id}/recapitulatif-annuel", response_model=RecapSalairesLecture)
+def recapitulatif_annuel(
+    entreprise_id: uuid.UUID,
+    exercice_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("bulletin.consulter")),
+    db: Session = Depends(get_db),
+) -> RecapSalairesLecture:
+    service = ServicePaie(db, contexte.entreprise_id)
+    return RecapSalairesLecture.model_validate(service.recapitulatif_annuel(exercice_id))
+
+
+# Déclarée sans conflit : chemin distinct de « /recapitulatif-annuel ».
+@router.get("/entreprises/{entreprise_id}/recapitulatif-annuel/export")
+def exporter_recapitulatif_annuel(
+    entreprise_id: uuid.UUID,
+    exercice_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("bulletin.consulter")),
+    db: Session = Depends(get_db),
+) -> Response:
+    service = ServicePaie(db, contexte.entreprise_id)
+    exercice = service.exercices.obtenir(exercice_id)
+    if exercice is None:
+        raise RessourceIntrouvable("Exercice introuvable.")
+    recap = service.recapitulatif_annuel(exercice_id)
+    contenu = exporter_recapitulatif(
+        recap, titre_exercice=f"{exercice.date_debut.isoformat()} au {exercice.date_fin.isoformat()}"
+    )
+    return Response(
+        content=contenu,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="recapitulatif-salaires.xlsx"'},
+    )

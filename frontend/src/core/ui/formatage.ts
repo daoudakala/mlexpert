@@ -8,7 +8,18 @@ export function formaterMontant(valeur: number | string | null | undefined): str
   if (valeur === null || valeur === undefined || valeur === "") return "";
   const nombre = typeof valeur === "string" ? Number(valeur) : valeur;
   if (Number.isNaN(nombre)) return String(valeur);
-  return new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(nombre);
+  // V6 : le FCFA n'a pas de décimales — arrondi à l'entier, au franc supérieur
+  // dès 0,5 (demi supérieur, symétrique pour les négatifs).
+  return new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 }).format(arrondirMontant(nombre));
+}
+
+/**
+ * Arrondi au franc entier : 0,5 et plus → franc supérieur ; en dessous → franc
+ * inférieur (« demi supérieur »). Symétrique pour les montants négatifs.
+ */
+export function arrondirMontant(nombre: number): number {
+  const arrondi = Math.sign(nombre) * Math.round(Math.abs(nombre) + 1e-9);
+  return arrondi === 0 ? 0 : arrondi; // évite « -0 »
 }
 
 /**

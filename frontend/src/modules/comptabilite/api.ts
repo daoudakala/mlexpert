@@ -8,6 +8,7 @@ import type {
   Compte,
   CompteCreation,
   CompteImportResultat,
+  CompteModification,
   EcritureAvecLignes,
   EcritureCreation,
   EcritureDuplication,
@@ -125,6 +126,15 @@ export function useMutationsComptes(entrepriseId: Ref<string | null | undefined>
     onSuccess: invalider,
   });
 
+  // V6 : modification d'un compte sans écriture (le backend refuse sinon).
+  const modifier = useMutation({
+    mutationFn: async ({ id, donnees }: { id: string; donnees: CompteModification }) => {
+      const { data } = await apiClient.patch<Compte>(`${racineCompta(entrepriseId)}/comptes/${id}`, donnees);
+      return data;
+    },
+    onSuccess: invalider,
+  });
+
   const desactiver = useMutation({
     mutationFn: async (id: string) => {
       await apiClient.post(`${racineCompta(entrepriseId)}/comptes/${id}/desactiver`);
@@ -158,7 +168,7 @@ export function useMutationsComptes(entrepriseId: Ref<string | null | undefined>
     onSuccess: invalider,
   });
 
-  return { creer, desactiver, supprimer, importer };
+  return { creer, modifier, desactiver, supprimer, importer };
 }
 
 // --- Mois de travail (périodes de l'exercice) -------------------------------

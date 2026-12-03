@@ -20,6 +20,7 @@ Trois familles de règles :
   saisis directement (voir `models.py`).
 """
 
+import base64
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -28,11 +29,12 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import RessourceIntrouvable, ValidationMetier
-from app.modules.comptabilite.models import Ecriture
+from app.modules.comptabilite.models import Ecriture, StatutEcriture
 from app.modules.comptabilite.repository import RepositoryComptes
 from app.modules.comptabilite.service import LigneSaisie, ServiceComptabilite
 from app.modules.exercices.models import StatutExercice
-from app.modules.exercices.repository import RepositoryExercice
+from app.modules.exercices.models import StatutPeriode
+from app.modules.exercices.repository import RepositoryExercice, RepositoryPeriode
 from app.modules.journal_activite.models import TypeAction
 from app.modules.journal_activite.service import ServiceJournalActivite
 from app.modules.paie import calcul as moteur
@@ -61,8 +63,25 @@ RUBRIQUES_CALCUL = {
     "TRANSPORT": ("Indemnité de transport", TypeRubriquePaie.GAIN),
     "PRIME": ("Prime", TypeRubriquePaie.GAIN),
     "GRATIF": ("Gratification", TypeRubriquePaie.GAIN),
+    "PRIME_ANC": ("Prime d'ancienneté", TypeRubriquePaie.GAIN),
+    "PRIME_SALIS": ("Prime de salissure", TypeRubriquePaie.GAIN),
+    "PRIME_TENUE": ("Prime de tenue", TypeRubriquePaie.GAIN),
+    "HEURES_SUP": ("Heures supplémentaires", TypeRubriquePaie.GAIN),
+    "PRIME_AUTRES": ("Autres primes", TypeRubriquePaie.GAIN),
     "CNPS_RET": ("CNPS retraite (part salariale)", TypeRubriquePaie.RETENUE),
     "ITS": ("Impôt sur traitements et salaires (ITS)", TypeRubriquePaie.RETENUE),
+}
+
+
+# Type de prime (saisie V6) → code de la rubrique de paie correspondante.
+RUBRIQUE_PAR_PRIME = {
+    "prime": "PRIME",
+    "gratification": "GRATIF",
+    "anciennete": "PRIME_ANC",
+    "salissure": "PRIME_SALIS",
+    "tenue": "PRIME_TENUE",
+    "heures_sup": "HEURES_SUP",
+    "autres": "PRIME_AUTRES",
 }
 
 
@@ -103,6 +122,7 @@ class ServicePaie:
         self.lignes_bulletin = RepositoryLignesBulletin(db, entreprise_id)
         self.parametres = RepositoryParametresPaie(db, entreprise_id)
         self.exercices = RepositoryExercice(db, entreprise_id)
+        self.periodes = RepositoryPeriode(db, entreprise_id)
         self.comptes = RepositoryComptes(db, entreprise_id)
         self.journal_activite = ServiceJournalActivite(db)
 
@@ -332,11 +352,10 @@ class ServicePaie:
         exercice = self.exercices.obtenir(donnees.exercice_id)
         if exercice is None:
             raise RessourceIntrouvable("Exercice introuvable.")
-        if exercice.statut != StatutExercice.OUVERT.value:
-            raise ValidationMetier("Impossible d'établir un bulletin sur un exercice clôturé.")
 
         if donnees.periode_fin <= donnees.periode_debut:
             raise ValidationMetier("La période de fin doit être postérieure à la période de début.")
+        self._verifier_exercice_et_mois_ouverts(exercice, donnees.periode_debut, donnees.periode_fin)
 
         if self.bulletins.obtenir_pour_periode(
             donnees.employe_id, donnees.periode_debut, donnees.periode_fin
@@ -492,6 +511,13 @@ class ServicePaie:
         bulletin = self._obtenir_bulletin_ou_lever(bulletin_id)
         if bulletin.statut != StatutBulletin.VALIDE.value:
             raise ValidationMetier("Seul un bulletin validé peut être comptabilisé.")
+        if bulletin.bulletin_origine_id is not None:
+            raise ValidationMetier(
+                "Un bulletin inverse n'a pas d'écriture propre à générer : son écriture "
+                "d'annulation est créée avec lui."
+            )
+        if bulletin.est_annule:
+            raise ValidationMetier("Ce bulletin a été annulé par un bulletin inverse.")
         if bulletin.ecriture_id is not None:
             raise ValidationMetier("Ce bulletin a déjà une écriture générée.")
 
@@ -552,6 +578,92 @@ class ServicePaie:
         )
         return ecriture
 
+    def creer_bulletin_inverse(self, bulletin_id: uuid.UUID, *, auteur_id: uuid.UUID) -> BulletinPaie:
+        """V6 : correction d'un bulletin VALIDÉ. Un bulletin validé ne se
+        modifie ni ne se supprime : on crée son inverse (mêmes lignes, effet
+        opposé — les états le comptent en négatif) et le bulletin d'origine est
+        marqué annulé, ce qui libère la période pour un nouveau bulletin
+        corrigé. Si le bulletin avait une écriture comptable, elle est extournée
+        et l'extourne validée. Le tout est tracé au journal d'activité."""
+        original = self._obtenir_bulletin_ou_lever(bulletin_id)
+        if original.statut != StatutBulletin.VALIDE.value:
+            raise ValidationMetier(
+                "Seul un bulletin validé se corrige par un bulletin inverse ; un brouillon se modifie ou se supprime."
+            )
+        if original.bulletin_origine_id is not None:
+            raise ValidationMetier("Un bulletin inverse ne peut pas lui-même être inversé.")
+        if original.est_annule:
+            raise ValidationMetier("Ce bulletin a déjà été annulé par un bulletin inverse.")
+
+        exercice = self.exercices.obtenir(original.exercice_id)
+        if exercice is None:
+            raise RessourceIntrouvable("Exercice introuvable.")
+        self._verifier_exercice_et_mois_ouverts(exercice, original.periode_debut, original.periode_fin)
+        employe = self._obtenir_employe_ou_lever(original.employe_id)
+
+        ecriture_inverse_id = None
+        if original.ecriture_id is not None:
+            compta = ServiceComptabilite(self.db, self.entreprise_id)
+            ecriture = compta.obtenir_ecriture(original.ecriture_id)
+            if ecriture.statut != StatutEcriture.VALIDEE.value:
+                raise ValidationMetier(
+                    "L'écriture de paie de ce bulletin est encore en brouillon : valide-la ou "
+                    "supprime-la avant de créer le bulletin inverse."
+                )
+            extourne = compta.extourner_ecriture(
+                ecriture.id,
+                auteur_id=auteur_id,
+                date_ecriture=original.periode_fin,
+                libelle=f"Bulletin inverse — {ecriture.libelle}",
+            )
+            compta.valider_ecriture(extourne.id, auteur_id=auteur_id)
+            ecriture_inverse_id = extourne.id
+
+        calcul = dict(original.calcul) if original.calcul else {}
+        calcul["inverse_de"] = str(original.id)
+        inverse = BulletinPaie(
+            employe_id=original.employe_id,
+            exercice_id=original.exercice_id,
+            periode_debut=original.periode_debut,
+            periode_fin=original.periode_fin,
+            statut=StatutBulletin.VALIDE.value,
+            salaire_brut=original.salaire_brut,
+            total_retenues=original.total_retenues,
+            net_a_payer=original.net_a_payer,
+            charges_employeur=original.charges_employeur,
+            calcul=calcul,
+            ecriture_id=ecriture_inverse_id,
+            bulletin_origine_id=original.id,
+        )
+        self.bulletins.ajouter(inverse)
+        self.db.flush()
+        for ligne in self.lignes_bulletin.lister_pour_bulletin(original.id):
+            self.lignes_bulletin.ajouter(
+                LigneBulletin(
+                    bulletin_id=inverse.id,
+                    rubrique_id=ligne.rubrique_id,
+                    libelle=ligne.libelle,
+                    montant=ligne.montant,
+                )
+            )
+        original.est_annule = True
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="paie",
+            type_action=TypeAction.ANNULER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="BulletinPaie",
+            objet_id=original.id,
+            description=(
+                f"Bulletin inverse créé pour '{employe.nom} {employe.prenom}' "
+                f"(période {original.periode_debut} - {original.periode_fin}) : "
+                "le bulletin d'origine est annulé."
+            ),
+            valeurs_apres={"bulletin_inverse_id": str(inverse.id), "ecriture_inverse_id": str(ecriture_inverse_id)},
+        )
+        return inverse
+
     def obtenir_bulletin(self, bulletin_id: uuid.UUID) -> BulletinPaie:
         return self._obtenir_bulletin_ou_lever(bulletin_id)
 
@@ -572,16 +684,25 @@ class ServicePaie:
     def lire_parametres(self) -> moteur.ParametresCalcul:
         """Paramètres enregistrés de l'entreprise, ou valeurs par défaut tant
         que rien n'a été enregistré (la lecture ne crée rien)."""
+        # V6 : seuls l'accident du travail et le plafond d'exonération du
+        # transport viennent de la base ; le reste est verrouillé.
         enregistres = self.parametres.obtenir_unique()
         if enregistres is None:
-            return moteur.ParametresCalcul()
-        donnees = {c: getattr(enregistres, c) for c in moteur.CHAMPS_SCALAIRES}
-        donnees["bareme_its"] = enregistres.bareme_its
-        donnees["reduction_parts"] = enregistres.reduction_parts
-        return moteur.depuis_dict(donnees)
+            return moteur.parametres_verrouilles()
+        try:
+            return moteur.parametres_verrouilles(
+                {c: getattr(enregistres, c) for c in moteur.PARAMETRES_MODIFIABLES}
+            )
+        except ValueError:
+            # Valeur enregistrée avant le verrouillage et hors plage : on
+            # retombe sur les valeurs de la réglementation.
+            return moteur.parametres_verrouilles()
 
     def enregistrer_parametres(self, donnees: dict, *, auteur_id: uuid.UUID) -> moteur.ParametresCalcul:
-        p = moteur.depuis_dict(donnees)
+        try:
+            p = moteur.parametres_verrouilles(donnees)
+        except ValueError as e:
+            raise ValidationMetier(str(e)) from e
         existants = self.parametres.obtenir_unique()
         if existants is None:
             existants = ParametresPaie(**self._champs_parametres(p))
@@ -597,7 +718,10 @@ class ServicePaie:
             entreprise_id=self.entreprise_id,
             type_objet="ParametresPaie",
             objet_id=existants.id,
-            description="Mise à jour des paramètres de paie (taux, plafonds, barème ITS).",
+            description=(
+                "Mise à jour des paramètres de paie : accident du travail "
+                f"{p.accident_travail} %, plafond d'exonération du transport {p.plafond_exoneration_transport}."
+            ),
         )
         return p
 
@@ -613,20 +737,33 @@ class ServicePaie:
         *,
         net_a_payer: Decimal,
         indemnite_transport: Decimal,
-        prime: Decimal,
-        gratification: Decimal,
-        parts: Decimal,
+        prime: Decimal = Decimal("0"),
+        gratification: Decimal = Decimal("0"),
+        parts: Decimal = Decimal("1"),
+        primes: list[dict] | None = None,
         parametres: dict | None = None,
     ) -> tuple[dict, moteur.ParametresCalcul]:
         """Calcule le bulletin SANS rien enregistrer (aperçu en direct).
         `parametres` permet de calculer avec des valeurs en cours d'édition,
         non encore enregistrées."""
-        p = moteur.depuis_dict(parametres) if parametres else self.lire_parametres()
+        try:
+            p = moteur.parametres_verrouilles(parametres) if parametres else self.lire_parametres()
+        except ValueError as e:
+            raise ValidationMetier(str(e)) from e
         try:
             resultat = moteur.calculer(
                 p,
                 net_a_payer=net_a_payer,
                 indemnite_transport=indemnite_transport,
+                primes=[
+                    moteur.PrimeEntree(
+                        code=pr["code"],
+                        valeur=Decimal(str(pr.get("valeur", 0))),
+                        en_pourcent=bool(pr.get("en_pourcent", False)),
+                        imposable=bool(pr.get("imposable", True)),
+                    )
+                    for pr in (primes or [])
+                ],
                 prime=prime,
                 gratification=gratification,
                 parts=parts,
@@ -644,10 +781,11 @@ class ServicePaie:
         periode_fin: date,
         net_a_payer: Decimal,
         indemnite_transport: Decimal,
-        prime: Decimal,
-        gratification: Decimal,
-        parts: Decimal,
-        parametres: dict | None,
+        prime: Decimal = Decimal("0"),
+        gratification: Decimal = Decimal("0"),
+        parts: Decimal = Decimal("1"),
+        primes: list[dict] | None = None,
+        parametres: dict | None = None,
         auteur_id: uuid.UUID,
     ) -> BulletinPaie:
         """Enregistre en brouillon un bulletin issu du calcul automatique :
@@ -662,8 +800,7 @@ class ServicePaie:
         exercice = self.exercices.obtenir(exercice_id)
         if exercice is None:
             raise RessourceIntrouvable("Exercice introuvable.")
-        if exercice.statut != StatutExercice.OUVERT.value:
-            raise ValidationMetier("Impossible d'établir un bulletin sur un exercice clôturé.")
+        self._verifier_exercice_et_mois_ouverts(exercice, periode_debut, periode_fin)
         if self.bulletins.obtenir_pour_periode(employe_id, periode_debut, periode_fin) is not None:
             raise ValidationMetier("Un bulletin existe déjà pour cet employé sur cette période.")
 
@@ -673,17 +810,21 @@ class ServicePaie:
             prime=prime,
             gratification=gratification,
             parts=parts,
+            primes=primes,
             parametres=parametres,
         )
 
-        montants = {
+        montants: dict[str, Decimal] = {
             "SALBASE": resultat["salaire_base"],
             "TRANSPORT": indemnite_transport,
-            "PRIME": prime,
-            "GRATIF": gratification,
-            "CNPS_RET": resultat["cnps_salarie"],
-            "ITS": resultat["its_net"],
         }
+        # Une rubrique par type de prime (les montants viennent du calcul : les
+        # primes en % sont déjà converties en F).
+        for pr in resultat["primes"]:
+            code = RUBRIQUE_PAR_PRIME[pr["code"]]
+            montants[code] = montants.get(code, Decimal("0")) + pr["montant"]
+        montants["CNPS_RET"] = resultat["cnps_salarie"]
+        montants["ITS"] = resultat["its_net"]
         lignes: list[LigneBulletinSaisie] = []
         for code, montant in montants.items():
             if montant <= 0:
@@ -719,8 +860,7 @@ class ServicePaie:
                     "saisie": {
                         "net_a_payer": net_a_payer,
                         "indemnite_transport": indemnite_transport,
-                        "prime": prime,
-                        "gratification": gratification,
+                        "primes": primes or [],
                         "parts": parts,
                     },
                     "resultat": resultat,
@@ -753,7 +893,173 @@ class ServicePaie:
         )
         return bulletin
 
+    # --- Logo (V6) -----------------------------------------------------------
+
+    LOGO_TAILLE_MAX = 300 * 1024  # octets d'image, avant encodage
+    LOGO_TYPES = ("image/png", "image/jpeg", "image/webp")
+
+    def lire_logo(self) -> str | None:
+        enregistres = self.parametres.obtenir_unique()
+        return enregistres.logo if enregistres is not None else None
+
+    def _parametres_pour_ecriture(self) -> ParametresPaie:
+        existants = self.parametres.obtenir_unique()
+        if existants is None:
+            existants = ParametresPaie(**self._champs_parametres(moteur.parametres_verrouilles()))
+            self.parametres.ajouter(existants)
+            self.db.flush()
+        return existants
+
+    def enregistrer_logo(
+        self, *, contenu: bytes, type_mime: str, auteur_id: uuid.UUID
+    ) -> str:
+        if type_mime not in self.LOGO_TYPES:
+            raise ValidationMetier("Le logo doit être une image PNG, JPEG ou WebP.")
+        if not contenu:
+            raise ValidationMetier("Le fichier du logo est vide.")
+        if len(contenu) > self.LOGO_TAILLE_MAX:
+            raise ValidationMetier(
+                f"Le logo est trop lourd ({len(contenu) // 1024} Ko) : {self.LOGO_TAILLE_MAX // 1024} Ko maximum."
+            )
+        logo = f"data:{type_mime};base64,{base64.b64encode(contenu).decode('ascii')}"
+        parametres = self._parametres_pour_ecriture()
+        parametres.logo = logo
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="paie",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="ParametresPaie",
+            objet_id=parametres.id,
+            description="Mise à jour du logo des bulletins de paie.",
+        )
+        return logo
+
+    def supprimer_logo(self, *, auteur_id: uuid.UUID) -> None:
+        parametres = self.parametres.obtenir_unique()
+        if parametres is None or parametres.logo is None:
+            return
+        parametres.logo = None
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="paie",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="ParametresPaie",
+            objet_id=parametres.id,
+            description="Suppression du logo des bulletins de paie.",
+        )
+
+    # --- État récapitulatif annuel des salaires (V6) --------------------------
+
+    def recapitulatif_annuel(self, exercice_id: uuid.UUID) -> dict:
+        """Totaux par employé sur un exercice : bulletins VALIDÉS actifs
+        seulement. Un bulletin corrigé par un bulletin inverse (le bulletin
+        annulé ET son inverse) est écarté des deux côtés : leurs effets
+        s'annulent exactement, le résultat est celui qu'on obtiendrait en les
+        comptant l'un positif, l'autre négatif."""
+        if self.exercices.obtenir(exercice_id) is None:
+            raise RessourceIntrouvable("Exercice introuvable.")
+        bulletins = [
+            b
+            for b in self.bulletins.lister(
+                exercice_id=exercice_id, statut=StatutBulletin.VALIDE.value, limite=100000
+            )
+            if not b.est_annule and b.bulletin_origine_id is None
+        ]
+        employes = {e.id: e for e in self.lister_employes(actifs_seulement=False)}
+        zero = Decimal("0")
+
+        def D(valeur) -> Decimal:
+            return Decimal(str(valeur)) if valeur is not None else zero
+
+        detail: list[dict] = []
+        par_employe: dict[uuid.UUID, dict] = {}
+        for b in sorted(bulletins, key=lambda x: (x.periode_debut, x.employe_id)):
+            e = employes.get(b.employe_id)
+            resultat = ((b.calcul or {}).get("resultat")) or {}
+            ligne = {
+                "employe_id": b.employe_id,
+                "matricule": e.matricule if e else "",
+                "nom": f"{e.nom} {e.prenom}" if e else str(b.employe_id),
+                "periode_debut": b.periode_debut,
+                "periode_fin": b.periode_fin,
+                "salaire_brut": b.salaire_brut,
+                "brut_imposable": D(resultat.get("brut_imposable")),
+                "cnps_salarie": D(resultat.get("cnps_salarie")),
+                "its_net": D(resultat.get("its_net")),
+                "total_retenues": b.total_retenues,
+                "net_a_payer": b.net_a_payer,
+                "charges_employeur": b.charges_employeur,
+            }
+            detail.append(ligne)
+            cumul = par_employe.setdefault(
+                b.employe_id,
+                {
+                    "employe_id": b.employe_id,
+                    "matricule": ligne["matricule"],
+                    "nom": ligne["nom"],
+                    "poste": e.poste if e else None,
+                    "nb_bulletins": 0,
+                    "salaire_brut": zero,
+                    "brut_imposable": zero,
+                    "cnps_salarie": zero,
+                    "its_net": zero,
+                    "total_retenues": zero,
+                    "net_a_payer": zero,
+                    "charges_employeur": zero,
+                    "cout_total_employeur": zero,
+                },
+            )
+            cumul["nb_bulletins"] += 1
+            for cle in (
+                "salaire_brut", "brut_imposable", "cnps_salarie", "its_net",
+                "total_retenues", "net_a_payer", "charges_employeur",
+            ):
+                cumul[cle] += ligne[cle]
+            # Coût total employeur : valeur figée du calcul, sinon gains + charges.
+            cumul["cout_total_employeur"] += (
+                D(resultat["cout_total_employeur"])
+                if "cout_total_employeur" in resultat
+                else b.salaire_brut + b.charges_employeur
+            )
+
+        lignes = sorted(par_employe.values(), key=lambda x: (x["nom"], x["matricule"]))
+        cles_totaux = (
+            "salaire_brut", "brut_imposable", "cnps_salarie", "its_net", "total_retenues",
+            "net_a_payer", "charges_employeur", "cout_total_employeur",
+        )
+        totaux = {"nb_bulletins": sum(l["nb_bulletins"] for l in lignes)}
+        for cle in cles_totaux:
+            totaux[cle] = sum((l[cle] for l in lignes), zero)
+        return {"exercice_id": exercice_id, "lignes": lignes, "detail": detail, "totaux": totaux}
+
     # --- Aides internes ------------------------------------------------------
+
+    def _verifier_exercice_et_mois_ouverts(self, exercice, periode_debut: date, periode_fin: date) -> None:
+        """V6 : un bulletin n'est créé que dans un exercice ET un mois comptable
+        ouverts. La période du bulletin doit tenir dans l'exercice ; si
+        l'exercice a des mois (périodes), le mois qui contient la fin de la
+        période du bulletin doit exister et être ouvert."""
+        if exercice.statut != StatutExercice.OUVERT.value:
+            raise ValidationMetier("Impossible d'établir un bulletin sur un exercice clôturé.")
+        if periode_debut < exercice.date_debut or periode_fin > exercice.date_fin:
+            raise ValidationMetier("La période du bulletin doit être comprise dans l'exercice.")
+        periodes = self.periodes.lister_pour_exercice(exercice.id)
+        if not periodes:
+            return
+        couvrante = next((m for m in periodes if m.date_debut <= periode_fin <= m.date_fin), None)
+        if couvrante is None:
+            raise ValidationMetier(
+                f"Aucun mois comptable ne couvre le {periode_fin.isoformat()} : crée le mois avant d'établir le bulletin."
+            )
+        if couvrante.statut != StatutPeriode.OUVERTE.value:
+            raise ValidationMetier(
+                f"Le mois {couvrante.libelle or couvrante.date_debut.isoformat()} est clôturé : "
+                "aucun bulletin ne peut y être établi."
+            )
 
     def _valider_lignes(
         self, lignes: list[LigneBulletinSaisie]

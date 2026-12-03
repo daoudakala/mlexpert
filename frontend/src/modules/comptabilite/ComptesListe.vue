@@ -21,6 +21,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
+import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { exporterPlanComptable, useComptesEntreprise, useMutationsComptes, type FiltresComptes } from "./api";
 import type { Compte, CompteImportResultat } from "./types";
@@ -34,7 +35,7 @@ const TAILLE_PAGE = 50;
 const filtres = reactive<FiltresComptes>({ recherche: "", classe: null, limite: TAILLE_PAGE, decalage: 0 });
 const rechercheSaisie = ref("");
 const { data: comptes, isLoading } = useComptesEntreprise(entrepriseId, computed(() => filtres));
-const { creer, importer } = useMutationsComptes(entrepriseId);
+const { creer, modifier, supprimer, importer } = useMutationsComptes(entrepriseId);
 
 // Recherche interactive (au fil de la saisie), avec un petit délai pour ne
 // pas déclencher une requête à chaque frappe — seulement une fois que la
@@ -96,6 +97,63 @@ async function soumettre(): Promise<void> {
   } catch (e) {
     erreur.value = messageErreur(e);
   }
+}
+
+// --- V6 : modification / suppression d'un compte SANS écriture -----------
+
+function estModifiable(c: Compte): boolean {
+  return !!c.entreprise_id && !c.utilise && aPermission("compte.creer");
+}
+
+const compteEnEdition = ref<Compte | null>(null);
+const edition = reactive({ libelle: "", est_collectif: false });
+const erreurEdition = ref<string | null>(null);
+
+function ouvrirEdition(c: Compte): void {
+  compteEnEdition.value = c;
+  edition.libelle = c.libelle;
+  edition.est_collectif = c.est_collectif;
+  erreurEdition.value = null;
+  formulaireOuvert.value = false;
+  importOuvert.value = false;
+}
+
+async function soumettreEdition(): Promise<void> {
+  if (!compteEnEdition.value) return;
+  erreurEdition.value = null;
+  try {
+    await modifier.mutateAsync({
+      id: compteEnEdition.value.id,
+      donnees: {
+        libelle: edition.libelle.trim(),
+        lettrable: edition.est_collectif,
+        est_collectif: edition.est_collectif,
+      },
+    });
+    compteEnEdition.value = null;
+  } catch (e) {
+    erreurEdition.value = messageErreur(e);
+  }
+}
+
+const compteASupprimer = ref<Compte | null>(null);
+const suppressionOuverte = ref(false);
+const erreurAction = ref<string | null>(null);
+
+function demanderSuppression(c: Compte): void {
+  compteASupprimer.value = c;
+  suppressionOuverte.value = true;
+}
+
+async function confirmerSuppression(): Promise<void> {
+  if (!compteASupprimer.value) return;
+  erreurAction.value = null;
+  try {
+    await supprimer.mutateAsync(compteASupprimer.value.id);
+  } catch (e) {
+    erreurAction.value = messageErreur(e);
+  }
+  compteASupprimer.value = null;
 }
 
 const exportEnCours = ref(false);
@@ -252,6 +310,37 @@ async function soumettreImport(): Promise<void> {
       </div>
     </form>
 
+    <form
+      v-if="compteEnEdition"
+      class="space-y-4 rounded-lg border border-border bg-surface p-6"
+      @submit.prevent="soumettreEdition"
+    >
+      <h2 class="text-sm font-semibold text-text">Modifier le compte {{ compteEnEdition.numero }}</h2>
+      <div>
+        <label class="mb-1 block text-sm font-medium text-text">Libellé</label>
+        <input v-model="edition.libelle" required minlength="2" class="w-full rounded-md border border-border px-3 py-2 text-text" />
+      </div>
+      <label class="flex items-center gap-2 text-sm text-text">
+        <input v-model="edition.est_collectif" type="checkbox" />
+        Compte collectif (tiers, lettrable)
+      </label>
+      <p class="text-xs text-text-muted">
+        Le numéro et la classe ne changent pas : pour les corriger, supprime ce compte (tant qu'il n'a
+        aucune écriture) puis recrée-le.
+      </p>
+      <p v-if="erreurEdition" class="text-sm text-danger">{{ erreurEdition }}</p>
+      <div class="flex justify-end gap-2">
+        <button type="button" class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted" @click="compteEnEdition = null">
+          Annuler
+        </button>
+        <button type="submit" :disabled="modifier.isPending.value" class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60">
+          Enregistrer
+        </button>
+      </div>
+    </form>
+
+    <p v-if="erreurAction" class="rounded-md border border-danger px-3 py-2 text-sm text-danger">{{ erreurAction }}</p>
+
     <div class="flex items-center gap-2">
       <input
         v-model="rechercheSaisie"
@@ -274,6 +363,22 @@ async function soumettreImport(): Promise<void> {
       <template #cell-actif="{ ligne }">
         <div class="flex items-center gap-2">
           <StatutBadge :libelle="ligne.actif ? 'Actif' : 'Désactivé'" :tonalite="ligne.actif ? 'succes' : 'neutre'" />
+          <button
+            v-if="estModifiable(ligne)"
+            type="button"
+            class="text-xs text-primary hover:underline"
+            @click.stop="ouvrirEdition(ligne)"
+          >
+            Modifier
+          </button>
+          <button
+            v-if="estModifiable(ligne)"
+            type="button"
+            class="text-xs text-danger hover:underline"
+            @click.stop="demanderSuppression(ligne)"
+          >
+            Supprimer
+          </button>
         </div>
       </template>
     </BaseDataTable>
@@ -297,5 +402,13 @@ async function soumettreImport(): Promise<void> {
       </button>
     </div>
 
+    <ConfirmDialog
+      v-model:ouvert="suppressionOuverte"
+      titre="Supprimer ce compte ?"
+      :message="`Le compte ${compteASupprimer?.numero} sera supprimé définitivement. Possible uniquement s'il n'a aucune écriture.`"
+      libelle-confirmer="Supprimer"
+      dangereux
+      @confirmer="confirmerSuppression"
+    />
   </div>
 </template>

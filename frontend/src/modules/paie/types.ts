@@ -84,6 +84,9 @@ export interface Bulletin {
   cree_le: string;
   charges_employeur?: string;
   calcul?: Record<string, unknown> | null;
+  // V6 : bulletin inverse (pointe vers le bulletin corrigé) / bulletin annulé.
+  bulletin_origine_id?: string | null;
+  est_annule?: boolean;
 }
 
 export interface BulletinCreation {
@@ -127,11 +130,27 @@ export interface ParametresPaie {
   reduction_parts: Record<string, number>;
 }
 
+export type CodePrime =
+  | "prime"
+  | "gratification"
+  | "anciennete"
+  | "salissure"
+  | "tenue"
+  | "heures_sup"
+  | "autres";
+
+/** V6 : une prime facultative, en F CFA ou en % du salaire de base. */
+export interface PrimeSaisie {
+  code: CodePrime;
+  valeur: number;
+  en_pourcent: boolean;
+  imposable: boolean;
+}
+
 export interface SimulationBulletinDemande {
   net_a_payer: number;
   indemnite_transport: number;
-  prime: number;
-  gratification: number;
+  primes: PrimeSaisie[];
   parts: number;
   parametres?: ParametresPaie | null;
 }
@@ -150,7 +169,7 @@ export interface LigneCalcul {
   gain: string | null;
   retenue: string | null;
   charge_employeur: string | null;
-  type_ligne: "ligne" | "sous_total";
+  type_ligne: "ligne" | "sous_total" | "reduction" | "total";
 }
 
 export interface CalculBulletin {
@@ -158,11 +177,75 @@ export interface CalculBulletin {
   brut_imposable: string;
   net_a_payer: string;
   net_cible: string;
+  // V6 : net obtenu − net souhaité (« 0 » si exact).
+  ecart: string;
   total_gains: string;
   total_retenues: string;
   total_charges_employeur: string;
   cout_total_employeur: string;
   cnps_salarie: string;
+  its_brut: string;
+  reduction: string;
   its_net: string;
+  transport_exonere: string;
+  transport_imposable: string;
+  primes_non_imposables: string;
   lignes: LigneCalcul[];
+}
+
+
+// --- V6 : logo et récapitulatif annuel des salaires --------------------------------
+
+export interface LogoPaie {
+  logo: string | null; // URL de données (data:image/...;base64,...)
+}
+
+export interface RecapSalairesLigne {
+  employe_id: string;
+  matricule: string;
+  nom: string;
+  poste: string | null;
+  nb_bulletins: number;
+  salaire_brut: string;
+  brut_imposable: string;
+  cnps_salarie: string;
+  its_net: string;
+  total_retenues: string;
+  net_a_payer: string;
+  charges_employeur: string;
+  cout_total_employeur: string;
+}
+
+export interface RecapSalairesDetail {
+  employe_id: string;
+  matricule: string;
+  nom: string;
+  periode_debut: string;
+  periode_fin: string;
+  salaire_brut: string;
+  brut_imposable: string;
+  cnps_salarie: string;
+  its_net: string;
+  total_retenues: string;
+  net_a_payer: string;
+  charges_employeur: string;
+}
+
+export interface RecapSalairesTotaux {
+  nb_bulletins: number;
+  salaire_brut: string;
+  brut_imposable: string;
+  cnps_salarie: string;
+  its_net: string;
+  total_retenues: string;
+  net_a_payer: string;
+  charges_employeur: string;
+  cout_total_employeur: string;
+}
+
+export interface RecapSalaires {
+  exercice_id: string;
+  lignes: RecapSalairesLigne[];
+  detail: RecapSalairesDetail[];
+  totaux: RecapSalairesTotaux;
 }

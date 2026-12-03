@@ -11,6 +11,7 @@ pas à partir d'un corps de requête libre (voir `schemas.py`).
 """
 
 import uuid
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
@@ -37,6 +38,15 @@ from app.modules.immobilisations.service import ReformeDemande as ReformeDemande
 from app.modules.immobilisations.service import ConfirmationAcquisitionDonnees, ServiceImmobilisations
 
 router = APIRouter(prefix="/immobilisations", tags=["Immobilisations"])
+
+
+def _lecture(immobilisation, cumul: Decimal) -> ImmobilisationLecture:
+    """V6 : fiche + cumul des dotations pratiquées + valeur résiduelle
+    (valeur d'origine − cumul)."""
+    lecture = ImmobilisationLecture.model_validate(immobilisation)
+    lecture.cumul_amortissement = cumul
+    lecture.valeur_nette = immobilisation.valeur_origine - cumul
+    return lecture
 
 
 @router.post(
@@ -90,7 +100,9 @@ def lister_immobilisations(
     # sans étape de confirmation.
     service.synchroniser_acquisitions(auteur_id=contexte.utilisateur_id)
     db.commit()
-    return [ImmobilisationLecture.model_validate(i) for i in service.lister_immobilisations(statut=statut)]
+    immobilisations = service.lister_immobilisations(statut=statut)
+    cumuls = service.cumuls_pratiques([i.id for i in immobilisations])
+    return [_lecture(i, cumuls.get(i.id, Decimal("0"))) for i in immobilisations]
 
 
 # Déclarée AVANT « /immobilisations/{immobilisation_id} » : sinon « export »
@@ -121,7 +133,9 @@ def lire_immobilisation(
     db: Session = Depends(get_db),
 ) -> ImmobilisationLecture:
     service = ServiceImmobilisations(db, contexte.entreprise_id)
-    return ImmobilisationLecture.model_validate(service.obtenir_immobilisation(immobilisation_id))
+    immobilisation = service.obtenir_immobilisation(immobilisation_id)
+    cumuls = service.cumuls_pratiques([immobilisation.id])
+    return _lecture(immobilisation, cumuls.get(immobilisation.id, Decimal("0")))
 
 
 @router.patch(

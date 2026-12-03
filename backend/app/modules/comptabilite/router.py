@@ -16,11 +16,10 @@ la désactivation, `valider` pour la validation d'une écriture et
 `annuler` pour son extourne (cahier, section 6).
 """
 
-import logging
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Body, Depends, File, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -30,13 +29,13 @@ from app.api.deps import (
     get_utilisateur_courant,
 )
 from app.core.database import get_db
-from app.modules.comptabilite import exports
 from app.modules.comptabilite.schemas import (
     ANouveauxDemande,
     AppliquerModeleDonnees,
     CompteCreation,
     CompteImportResultat,
     CompteLecture,
+    CompteModification,
     DelettrageDemande,
     EcritureAvecLignes,
     EcritureCreation,
@@ -54,8 +53,6 @@ from app.modules.comptabilite.schemas import (
     GenerationEcheancesResultat,
     JournalCreation,
     JournalLecture,
-    LettrageAutomatiqueDemande,
-    LettrageAutomatiqueReponse,
     LettrageDemande,
     LettrageReponse,
     LigneLettrageLecture,
@@ -162,7 +159,13 @@ def lister_comptes_entreprise(
         limite=limite,
         decalage=decalage,
     )
-    return [CompteLecture.model_validate(c) for c in comptes]
+    utilises = service.comptes_utilises([c.id for c in comptes])
+    resultat = []
+    for c in comptes:
+        lecture = CompteLecture.model_validate(c)
+        lecture.utilise = c.id in utilises
+        resultat.append(lecture)
+    return resultat
 
 
 @router.get(
@@ -229,6 +232,32 @@ def importer_comptes(
             {"numero": i.numero, "libelle": i.libelle, "raison": i.raison} for i in resultat.ignores
         ],
     )
+
+
+@router.patch(
+    "/entreprises/{entreprise_id}/comptes/{compte_id}",
+    response_model=CompteLecture,
+)
+def modifier_extension_compte(
+    entreprise_id: uuid.UUID,
+    compte_id: uuid.UUID,
+    donnees: CompteModification,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte.creer")),
+    db: Session = Depends(get_db),
+) -> CompteLecture:
+    """V6 : modification d'une extension SANS écriture (sinon 422). Même
+    permission que la création (`compte.creer`) : pas de nouveau code à
+    semer."""
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    compte = service.modifier_extension_compte(
+        compte_id,
+        auteur_id=contexte.utilisateur_id,
+        libelle=donnees.libelle,
+        lettrable=donnees.lettrable,
+        est_collectif=donnees.est_collectif,
+    )
+    db.commit()
+    return CompteLecture.model_validate(compte)
 
 
 @router.post(
@@ -783,24 +812,17 @@ def lire_ecriture(
     validee_par: str | None = None
     validee_le = None
     if ecriture.statut == "validee":
-        # « Validée par / le » est une information de confort : si le journal
-        # d'activité est indisponible (ou pas encore déployé), la consultation
-        # de l'écriture ne doit jamais échouer pour autant.
-        try:
-            validation = service.journal_activite.derniere_action_par_objets(
-                "Ecriture", "valider", [ecriture_id]
-            ).get(ecriture_id)
-            if validation is not None:
-                validee_le = validation.survenu_le
-                if validation.utilisateur_nom:
-                    validee_par = f"{validation.utilisateur_prenom} {validation.utilisateur_nom}".strip()
-                elif validation.utilisateur_id is None:
-                    validee_par = "Système"
-                else:
-                    validee_par = "Compte supprimé"
-        except Exception:  # noqa: BLE001
-            logging.getLogger(__name__).exception("Lecture de la validation impossible")
-            db.rollback()
+        validation = service.journal_activite.derniere_action_par_objets(
+            "Ecriture", "valider", [ecriture_id]
+        ).get(ecriture_id)
+        if validation is not None:
+            validee_le = validation.survenu_le
+            if validation.utilisateur_nom:
+                validee_par = f"{validation.utilisateur_prenom} {validation.utilisateur_nom}".strip()
+            elif validation.utilisateur_id is None:
+                validee_par = "Système"
+            else:
+                validee_par = "Compte supprimé"
     return EcritureAvecLignes.model_validate(
         {
             **EcritureLecture.model_validate(ecriture).model_dump(),
@@ -1008,84 +1030,6 @@ def annuler_lettrage(
     db: Session = Depends(get_db),
 ) -> None:
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    service.delettrer(
-        donnees.code_lettrage, auteur_id=contexte.utilisateur_id, compte_id=donnees.compte_id
-    )
+    service.delettrer(donnees.code_lettrage, auteur_id=contexte.utilisateur_id)
     db.commit()
-
-
-@router.post(
-    "/entreprises/{entreprise_id}/comptes/{compte_id}/lettrage-automatique",
-    response_model=LettrageAutomatiqueReponse,
-)
-def lettrage_automatique(
-    entreprise_id: uuid.UUID,
-    compte_id: uuid.UUID,
-    donnees: LettrageAutomatiqueDemande,
-    contexte: ContexteEntreprise = Depends(exiger_permission("lettrage.creer")),
-    db: Session = Depends(get_db),
-) -> LettrageAutomatiqueReponse:
-    """Rapproche automatiquement les paires débit/crédit de même montant
-    issues de journaux différents (voir `lettrage_automatique`)."""
-    service = ServiceComptabilite(db, contexte.entreprise_id)
-    codes = service.lettrage_automatique(
-        compte_id, auteur_id=contexte.utilisateur_id, tiers_id=donnees.tiers_id
-    )
-    db.commit()
-    return LettrageAutomatiqueReponse(lettrages_crees=len(codes), codes=codes)
-
-
-# --- Exports Excel ------------------------------------------------------------
-
-_TYPE_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-
-def _reponse_xlsx(contenu: bytes, nom_fichier: str) -> Response:
-    return Response(
-        content=contenu,
-        media_type=_TYPE_XLSX,
-        headers={"Content-Disposition": f'attachment; filename="{nom_fichier}"'},
-    )
-
-
-@router.get("/entreprises/{entreprise_id}/export/journal-ecritures")
-def exporter_journal_ecritures(
-    entreprise_id: uuid.UUID,
-    journal_id: uuid.UUID | None = None,
-    exercice_id: uuid.UUID | None = None,
-    date_debut: date | None = None,
-    date_fin: date | None = None,
-    statut: str | None = None,
-    contexte: ContexteEntreprise = Depends(exiger_permission("ecriture.consulter")),
-    db: Session = Depends(get_db),
-) -> Response:
-    """Export Excel des écritures (une ligne par ligne d'écriture), avec les
-    mêmes filtres que l'écran : journal, exercice, période, statut."""
-    contenu = exports.exporter_journal_ecritures(
-        db, contexte.entreprise_id, journal_id=journal_id, exercice_id=exercice_id,
-        date_debut=date_debut, date_fin=date_fin, statut=statut,
-    )
-    return _reponse_xlsx(contenu, "journal_ecritures.xlsx")
-
-
-@router.get("/entreprises/{entreprise_id}/export/plan-comptable")
-def exporter_plan_comptable(
-    entreprise_id: uuid.UUID,
-    contexte: ContexteEntreprise = Depends(exiger_permission("compte.consulter")),
-    db: Session = Depends(get_db),
-) -> Response:
-    return _reponse_xlsx(exports.exporter_plan_comptable(db, contexte.entreprise_id), "plan_comptable.xlsx")
-
-
-@router.get("/entreprises/{entreprise_id}/comptes/{compte_id}/lettrage/export")
-def exporter_lettrages(
-    entreprise_id: uuid.UUID,
-    compte_id: uuid.UUID,
-    tiers_id: uuid.UUID | None = None,
-    contexte: ContexteEntreprise = Depends(exiger_permission("ecriture.consulter")),
-    db: Session = Depends(get_db),
-) -> Response:
-    contenu = exports.exporter_lettrages(
-        db, contexte.entreprise_id, compte_id=compte_id, tiers_id=tiers_id
-    )
-    return _reponse_xlsx(contenu, "lettrage.xlsx")
+    #Nouvelle modification

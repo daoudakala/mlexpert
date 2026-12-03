@@ -21,6 +21,8 @@ const colonnes: ColonneTable<Immobilisation>[] = [
   { cle: "libelle", libelle: "Libellé" },
   { cle: "categorie", libelle: "Catégorie" },
   { cle: "valeur_origine", libelle: "Valeur d'origine" },
+  { cle: "cumul_amortissement", libelle: "Cumul amortissement" },
+  { cle: "valeur_nette", libelle: "Valeur résiduelle" },
   { cle: "date_mise_en_service", libelle: "Mise en service" },
   { cle: "ecriture_acquisition_id", libelle: "Écriture d'origine" },
   { cle: "statut", libelle: "Statut" },
@@ -100,6 +102,8 @@ const tonalitesStatut: Record<string, "succes" | "info" | "neutre"> = {
     >
       <template #cell-categorie="{ valeur }">{{ valeur ?? "—" }}</template>
       <template #cell-valeur_origine="{ valeur }">{{ formaterMontant(valeur as string) }}</template>
+      <template #cell-cumul_amortissement="{ valeur }">{{ formaterMontant(valeur as string) || "0" }}</template>
+      <template #cell-valeur_nette="{ valeur }">{{ formaterMontant(valeur as string) || "0" }}</template>
       <template #cell-ecriture_acquisition_id="{ ligne }">
         <router-link
           v-if="ligne.ecriture_acquisition_id"

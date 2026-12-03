@@ -8,6 +8,7 @@ import { computed, type Ref } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 
 import { apiClient } from "@/core/api/client";
+import { telechargerFichier } from "@/core/api/telechargement";
 import type { EcritureLecture } from "@/modules/comptabilite/types";
 import type {
   Bulletin,
@@ -20,7 +21,9 @@ import type {
   EmployeMiseAJour,
   GenerationEcritureBulletinDemande,
   LigneBulletin,
+  LogoPaie,
   ParametresPaie,
+  RecapSalaires,
   RubriquePaie,
   RubriquePaieCreation,
   SimulationBulletinDemande,
@@ -297,7 +300,19 @@ export function useMutationsBulletins(entrepriseId: Ref<string | null | undefine
     },
   });
 
-  return { creer, modifier, supprimer, valider, genererEcriture };
+  // V6 : correction d'un bulletin validé par un bulletin inverse.
+  const inverser = useMutation({
+    mutationFn: async (id: string) => {
+      const { data } = await apiClient.post<Bulletin>(`${racinePaie(entrepriseId)}/bulletins/${id}/inverse`);
+      return data;
+    },
+    onSuccess: () => {
+      invalider();
+      invaliderDetail();
+    },
+  });
+
+  return { creer, modifier, supprimer, valider, genererEcriture, inverser };
 }
 
 // --- Paramètres de paie et calcul automatique ----------------------------------
@@ -349,4 +364,75 @@ export function useCreerBulletinCalcule(entrepriseId: Ref<string | null | undefi
       queryClient.invalidateQueries({ queryKey: ["rubriques-paie"] });
     },
   });
+}
+
+// --- V6 : logo de l'en-tête du bulletin --------------------------------------------
+
+export function useLogoPaie(entrepriseId: Ref<string | null | undefined>) {
+  return useQuery({
+    queryKey: computed(() => ["logo-paie", entrepriseId.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<LogoPaie>(`${racinePaie(entrepriseId)}/logo`);
+      return data.logo;
+    },
+    enabled: () => !!entrepriseId.value,
+  });
+}
+
+export function useMutationsLogo(entrepriseId: Ref<string | null | undefined>) {
+  const queryClient = useQueryClient();
+  const invalider = () => queryClient.invalidateQueries({ queryKey: ["logo-paie"] });
+
+  const enregistrer = useMutation({
+    mutationFn: async (logo: string) => {
+      const { data } = await apiClient.put<LogoPaie>(`${racinePaie(entrepriseId)}/logo`, { logo });
+      return data.logo;
+    },
+    onSuccess: invalider,
+  });
+
+  const supprimer = useMutation({
+    mutationFn: async () => {
+      await apiClient.delete(`${racinePaie(entrepriseId)}/logo`);
+    },
+    onSuccess: invalider,
+  });
+
+  return { enregistrer, supprimer };
+}
+
+/** Lit un fichier image choisi par l'utilisateur et le renvoie en URL de données. */
+export function lireImageEnUrlDeDonnees(fichier: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const lecteur = new FileReader();
+    lecteur.onload = () => resolve(String(lecteur.result));
+    lecteur.onerror = () => reject(new Error("Lecture du fichier impossible."));
+    lecteur.readAsDataURL(fichier);
+  });
+}
+
+// --- V6 : état récapitulatif annuel des salaires ---------------------------------------
+
+export function useRecapitulatifAnnuel(
+  entrepriseId: Ref<string | null | undefined>,
+  exerciceId: Ref<string | null | undefined>,
+) {
+  return useQuery({
+    queryKey: computed(() => ["recapitulatif-salaires", entrepriseId.value, exerciceId.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<RecapSalaires>(`${racinePaie(entrepriseId)}/recapitulatif-annuel`, {
+        params: { exercice_id: exerciceId.value },
+      });
+      return data;
+    },
+    enabled: () => !!entrepriseId.value && !!exerciceId.value,
+  });
+}
+
+export function exporterRecapitulatifAnnuel(entrepriseId: string, exerciceId: string): Promise<void> {
+  return telechargerFichier(
+    `/paie/entreprises/${entrepriseId}/recapitulatif-annuel/export`,
+    { exercice_id: exerciceId },
+    "recapitulatif-salaires.xlsx",
+  );
 }

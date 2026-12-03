@@ -32,7 +32,6 @@ import { computed, reactive, ref } from "vue";
 import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import { formaterMontant } from "@/core/ui/formatage";
-import BoutonAction from "@/core/ui/BoutonAction.vue";
 import { exporterLettrage, useComptesEntreprise, useLignesLettrage, useMutationsLettrage } from "./api";
 import { useListeTiers } from "@/modules/tiers/api";
 import { proposerGroupesLettrage } from "./proposerGroupesLettrage";
@@ -45,7 +44,13 @@ const { contexteActif, aPermission } = useAuth();
 const entrepriseId = computed(() => contexteActif.value?.entreprise.id);
 
 const { data: comptes } = useComptesEntreprise(entrepriseId);
-const comptesLettrables = computed(() => (comptes.value ?? []).filter((c) => c.lettrable));
+// V6 : tout compte général de bilan (classes 1 à 5) est lettrable, qu'il soit
+// ou non marqué « lettrable » ; les classes 6 et 7 n'ont pas de lettrage.
+const comptesLettrables = computed(() =>
+  (comptes.value ?? [])
+    .filter((c) => c.classe >= 1 && c.classe <= 5)
+    .sort((a, b) => a.numero.localeCompare(b.numero)),
+);
 
 const compteId = ref<string | null>(null);
 const compteActif = computed(() => comptesLettrables.value.find((c) => c.id === compteId.value) ?? null);
@@ -194,7 +199,7 @@ async function delettrerGroupe(code: string): Promise<void> {
 
     <div class="flex flex-wrap items-end gap-4 rounded-lg border border-border bg-surface p-4">
       <div>
-        <label class="mb-1 block text-sm font-medium text-text">Compte lettrable</label>
+        <label class="mb-1 block text-sm font-medium text-text">Compte</label>
         <select
           v-model="compteId"
           class="w-64 rounded-md border border-border px-3 py-2 text-sm text-text"
@@ -276,9 +281,13 @@ async function delettrerGroupe(code: string): Promise<void> {
                 {{ p.lignes.map((l) => l.reference_piece || l.numero || "—").join(" + ") }}
                 <span class="text-text-muted">— {{ formaterMontant(p.montant) }}</span>
               </span>
-              <BoutonAction variante="primaire" icone="confirmer" @click="selectionnerProposition(p.lignes)">
+              <button
+                type="button"
+                class="text-sm text-primary hover:underline"
+                @click="selectionnerProposition(p.lignes)"
+              >
                 Sélectionner
-              </BoutonAction>
+              </button>
             </li>
           </ul>
         </div>
@@ -354,14 +363,14 @@ async function delettrerGroupe(code: string): Promise<void> {
         <div v-for="[code, lignes] in groupesLettres" :key="code" class="overflow-hidden rounded-lg border border-border">
           <div class="flex items-center justify-between bg-surface-muted px-3 py-2">
             <span class="text-sm font-medium text-text">Lettre {{ code }}</span>
-            <BoutonAction
+            <button
               v-if="aPermission('lettrage.annuler')"
-              variante="danger"
-              icone="desactiver"
+              type="button"
+              class="text-sm text-danger hover:underline"
               @click="delettrerGroupe(code)"
             >
               Annuler ce lettrage
-            </BoutonAction>
+            </button>
           </div>
           <table class="w-full text-sm">
             <tbody class="divide-y divide-border">

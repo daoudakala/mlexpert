@@ -94,6 +94,10 @@ class ImmobilisationLecture(BaseModel):
     plus_ou_moins_value: Decimal | None
     ecriture_sortie_id: uuid.UUID | None
     cree_le: datetime
+    # V6 : somme des dotations pratiquées (comptabilisées) et valeur
+    # résiduelle = valeur d'origine − cumul. Renseignés par le routeur.
+    cumul_amortissement: Decimal = Decimal("0")
+    valeur_nette: Decimal = Decimal("0")
 
 
 class LigneAmortissementLecture(BaseModel):

@@ -12,7 +12,6 @@ import BaseDataTable, { type ColonneTable } from "@/core/ui/BaseDataTable.vue";
 import BaseFormulaire from "@/core/ui/BaseFormulaire.vue";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
 import { useExerciceActif } from "@/core/exercice/useExerciceActif";
-import BoutonAction from "@/core/ui/BoutonAction.vue";
 import { useMutationGenererANouveaux } from "@/modules/comptabilite/api";
 import { useExercices, useMutationsExercices } from "./api";
 import type { Exercice } from "./types";
@@ -33,13 +32,30 @@ function aUnPrecedentCloture(e: Exercice): boolean {
   return (exercices.value ?? []).some((x) => x.statut === "cloture" && x.date_fin < e.date_debut);
 }
 
-async function genererANouveauxPour(e: Exercice): Promise<void> {
+const exerciceANouveaux = ref<Exercice | null>(null);
+
+function demanderANouveaux(e: Exercice): void {
+  erreurANouveaux.value = null;
+  exerciceANouveaux.value = e;
+}
+
+// V6 : les à-nouveaux existants sont supprimés puis recréés.
+async function confirmerANouveaux(): Promise<void> {
+  const e = exerciceANouveaux.value;
+  if (!e) return;
   erreurANouveaux.value = null;
   try {
     await genererANouveaux.mutateAsync(e.id);
+    messageCloture.value = `À-nouveaux de l'exercice ${anneeDe(e)} générés.`;
   } catch (err) {
     erreurANouveaux.value = messageErreur(err);
+  } finally {
+    exerciceANouveaux.value = null;
   }
+}
+
+function anneeDe(e: Exercice): string {
+  return e.date_debut.slice(0, 4);
 }
 
 const colonnes: ColonneTable<Exercice>[] = [
@@ -49,22 +65,38 @@ const colonnes: ColonneTable<Exercice>[] = [
 ];
 
 const afficherFormulaireCreation = ref(false);
-const formulaire = reactive({ date_debut: "", date_fin: "" });
+const anneeProposee = computed(() => {
+  const liste = exercices.value ?? [];
+  const derniere = liste.reduce((max, e) => Math.max(max, Number(e.date_fin.slice(0, 4))), 0);
+  return derniere > 0 ? derniere + 1 : new Date().getFullYear();
+});
+const formulaire = reactive({ annee: 0 });
 const erreurCreation = ref<string | null>(null);
 
+function basculerFormulaireCreation(): void {
+  afficherFormulaireCreation.value = !afficherFormulaireCreation.value;
+  if (afficherFormulaireCreation.value) formulaire.annee = anneeProposee.value;
+}
+
+// V6 : on ne saisit que l'année N ; l'exercice couvre du 01/01/N au 31/12/N.
 async function soumettreCreation(): Promise<void> {
   erreurCreation.value = null;
+  const annee = Math.trunc(Number(formulaire.annee));
+  if (!Number.isFinite(annee) || annee < 1900 || annee > 2200) {
+    erreurCreation.value = "Saisis une année valide (ex. 2027).";
+    return;
+  }
   try {
-    // La liste est triée par date de début croissante : le dernier est le plus récent.
-    const liste = exercices.value ?? [];
-    const dernierExercice = liste[liste.length - 1];
+    // L'exercice précédent est celui qui finit avant le 01/01/N (le plus récent).
+    const debut = `${annee}-01-01`;
+    const precedent = (exercices.value ?? [])
+      .filter((e) => e.date_fin < debut)
+      .sort((x, y) => (x.date_fin < y.date_fin ? 1 : -1))[0];
     await creer.mutateAsync({
-      date_debut: formulaire.date_debut,
-      date_fin: formulaire.date_fin,
-      exercice_precedent_id: dernierExercice?.id ?? null,
+      date_debut: debut,
+      date_fin: `${annee}-12-31`,
+      exercice_precedent_id: precedent?.id ?? null,
     });
-    formulaire.date_debut = "";
-    formulaire.date_fin = "";
     afficherFormulaireCreation.value = false;
   } catch (e) {
     erreurCreation.value = messageErreur(e);
@@ -122,7 +154,7 @@ function ouvrirPeriodes(e: Exercice): void {
         v-if="aPermission('exercice.creer')"
         type="button"
         class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
-        @click="afficherFormulaireCreation = !afficherFormulaireCreation"
+        @click="basculerFormulaireCreation"
       >
         Nouvel exercice
       </button>
@@ -137,15 +169,21 @@ function ouvrirPeriodes(e: Exercice): void {
       @soumettre="soumettreCreation"
       @annuler="afficherFormulaireCreation = false"
     >
-      <div class="grid grid-cols-2 gap-4">
-        <div>
-          <label class="mb-1 block text-sm font-medium text-text">Date de début</label>
-          <input v-model="formulaire.date_debut" type="date" required class="w-full rounded-md border border-border px-3 py-2 text-text" />
-        </div>
-        <div>
-          <label class="mb-1 block text-sm font-medium text-text">Date de fin</label>
-          <input v-model="formulaire.date_fin" type="date" required class="w-full rounded-md border border-border px-3 py-2 text-text" />
-        </div>
+      <div class="max-w-xs">
+        <label class="mb-1 block text-sm font-medium text-text">Année de l'exercice</label>
+        <input
+          v-model.number="formulaire.annee"
+          type="number"
+          min="1900"
+          max="2200"
+          step="1"
+          required
+          class="w-full rounded-md border border-border px-3 py-2 text-text"
+        />
+        <p class="mt-1 text-xs text-text-muted">
+          L'exercice couvrira du 01/01/{{ formulaire.annee || "N" }} au 31/12/{{ formulaire.annee || "N" }} et sera
+          ouvert immédiatement.
+        </p>
       </div>
     </BaseFormulaire>
 
@@ -165,35 +203,66 @@ function ouvrirPeriodes(e: Exercice): void {
             :libelle="valeur === 'ouvert' ? 'Ouvert' : 'Clôturé'"
             :tonalite="valeur === 'ouvert' ? 'succes' : 'neutre'"
           />
-          <div v-if="aPermission('exercice.valider') || aPermission('exercice.annuler')" class="flex flex-wrap gap-1.5">
-            <BoutonAction
+          <div v-if="aPermission('exercice.valider') || aPermission('exercice.annuler')" class="flex gap-2">
+            <button
               v-if="ligne.statut === 'ouvert' && aPermission('exercice.valider')"
-              variante="danger"
-              icone="cloturer"
+              type="button"
+              class="text-xs text-danger hover:underline"
               @click.stop="demanderCloture(ligne)"
             >
               Clôturer
-            </BoutonAction>
-            <BoutonAction
+            </button>
+            <button
               v-if="ligne.statut === 'cloture' && aPermission('exercice.annuler')"
-              variante="primaire"
-              icone="reactiver"
+              type="button"
+              class="text-xs text-primary hover:underline"
               @click.stop="reouvrirExercice(ligne)"
             >
               Rouvrir
-            </BoutonAction>
-            <BoutonAction
+            </button>
+            <button
               v-if="ligne.statut === 'ouvert' && aUnPrecedentCloture(ligne) && aPermission('ecriture.creer')"
-              variante="primaire"
-              icone="generer"
-              @click.stop="genererANouveauxPour(ligne)"
+              type="button"
+              class="text-xs text-primary hover:underline"
+              @click.stop="demanderANouveaux(ligne)"
             >
               Générer les à-nouveaux
-            </BoutonAction>
+            </button>
           </div>
         </div>
       </template>
     </BaseDataTable>
+
+    <div
+      v-if="exerciceANouveaux"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      @click.self="exerciceANouveaux = null"
+    >
+      <div class="w-full max-w-md space-y-4 rounded-lg border border-border bg-surface p-6 shadow-lg">
+        <h2 class="text-base font-semibold text-text">Générer les à-nouveaux ?</h2>
+        <p class="text-sm text-text-muted">
+          Les à-nouveaux déjà présents dans l'exercice {{ anneeDe(exerciceANouveaux) }} seront
+          <strong>supprimés puis recréés</strong> à partir des soldes de clôture de l'exercice précédent.
+        </p>
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted"
+            @click="exerciceANouveaux = null"
+          >
+            Annuler
+          </button>
+          <button
+            type="button"
+            :disabled="genererANouveaux.isPending.value"
+            class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60"
+            @click="confirmerANouveaux"
+          >
+            {{ genererANouveaux.isPending.value ? "Génération…" : "Générer" }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div
       v-if="confirmationCloture"

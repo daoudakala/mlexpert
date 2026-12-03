@@ -1,25 +1,33 @@
 """Moteur de calcul de la paie (Côte d'Ivoire) — fonctions pures, sans base
 de données, donc testables seules.
 
-Principe retenu d'après la maquette : le comptable saisit le NET À PAYER
-voulu ; le moteur retrouve le salaire de base qui le produit (calcul à
-l'envers), puis détaille le bulletin :
+V6 : le comptable saisit le NET À PAYER TOTAL voulu ; le moteur retrouve le
+salaire de base S qui le produit (calcul à l'envers), puis détaille le
+bulletin :
 
-- brut imposable = salaire de base + prime + gratification
-  (+ part de l'indemnité de transport qui dépasse le plafond d'exonération) ;
-- CNPS retraite salarié = taux × min(brut imposable, plafond retraite) ;
-- ITS brut = barème progressif appliqué au brut imposable ; moins la
-  réduction pour charges de famille (selon le nombre de parts) → ITS net ;
-- net à payer = salaire de base + transport + prime + gratification
-  − CNPS − ITS net ;
+- primes : jusqu'à 7 primes facultatives, chacune en F CFA ou en % du
+  salaire de base (S × taux, arrondi au franc), imposable ou non ;
+- indemnité de transport : la part jusqu'au plafond (0 à 30 000 F) est
+  exonérée d'impôt et de cotisations, l'excédent est un salaire imposable ;
+- brut imposable B = S + excédent de transport + primes imposables ;
+- CNPS retraite salarié = taux × min(B, plafond retraite) ;
+- ITS brut = barème sur B ; moins la réduction pour charges de famille
+  (selon les parts), jamais sous 0 → ITS net ;
+- net total = B − CNPS − ITS net + transport exonéré + primes non imposables
+  (c'est CE net qui est comparé au net souhaité) ;
 - charges employeur : retraite (plafonnée), prestations familiales,
-  maternité et accident du travail (plafonnées à un autre plafond), part
-  patronale IS, taxe d'apprentissage et formation continue (sur le brut
-  imposable).
+  maternité, accident du travail (plafonnées à 75 000 F), part patronale
+  IS, taxe d'apprentissage, formation continue (sur B), chacune arrondie ;
+- coût total employeur = B + transport exonéré + primes non imposables
+  + charges employeur.
+
+Recherche de S : plus petit entier dont le net total atteint la cible, puis
+comparaison avec S − 1 pour garder le plus proche ; l'écart éventuel est
+renvoyé (`ecart`, signé : net obtenu − net souhaité).
 
 Tous les taux, plafonds, tranches et réductions sont des PARAMÈTRES
-(`ParametresCalcul`) : les valeurs par défaut ne sont qu'un point de départ
-à confirmer avec le comptable. Chaque montant de ligne est arrondi au franc.
+(`ParametresCalcul`), lus en base, jamais en dur. Chaque montant est
+arrondi au franc, demi supérieur.
 """
 
 from dataclasses import dataclass, field
@@ -121,6 +129,40 @@ def _fmt_taux(taux: Decimal) -> str:
     return f"{format(taux.normalize(), 'f')} %"
 
 
+# --- Paramètres verrouillés (V6) ----------------------------------------------
+# Seuls deux paramètres se modifient, dans une plage bornée ; tout le reste
+# (taux, plafonds, barème, réductions) est celui de la réglementation et ne
+# peut pas être changé depuis l'application « pour le moment ».
+
+PARAMETRES_MODIFIABLES: dict[str, tuple[Decimal, Decimal]] = {
+    "accident_travail": (D("2"), D("5")),  # taux employeur, en %
+    "plafond_exoneration_transport": (D("0"), D("30000")),  # F CFA
+}
+
+LIBELLES_PARAMETRES = {
+    "accident_travail": "Accident du travail",
+    "plafond_exoneration_transport": "Plafond d'exonération de l'indemnité de transport",
+}
+
+
+def parametres_verrouilles(donnees: dict | None = None) -> ParametresCalcul:
+    """Les paramètres applicables : valeurs de la réglementation, sauf les deux
+    paramètres modifiables, repris de `donnees` s'ils y figurent. Toute autre
+    valeur de `donnees` est ignorée (même si elle a été enregistrée avant le
+    verrouillage). Lève `ValueError` si une valeur modifiable sort de sa plage."""
+    p = ParametresCalcul()
+    for champ, (mini, maxi) in PARAMETRES_MODIFIABLES.items():
+        if donnees and donnees.get(champ) is not None:
+            valeur = D(str(donnees[champ]))
+            if not mini <= valeur <= maxi:
+                raise ValueError(
+                    f"{LIBELLES_PARAMETRES[champ]} : la valeur doit être comprise entre "
+                    f"{format(mini.normalize(), 'f')} et {format(maxi.normalize(), 'f')}."
+                )
+            setattr(p, champ, valeur)
+    return p
+
+
 def impot_brut(base: Decimal, bareme: list[dict]) -> Decimal:
     """ITS brut : barème progressif par tranches (chaque taux ne s'applique
     qu'à la part du revenu comprise dans sa tranche)."""
@@ -138,14 +180,64 @@ def impot_brut(base: Decimal, bareme: list[dict]) -> Decimal:
     return total
 
 
-def _brut_imposable(p, salaire_base, transport, prime, gratification) -> tuple[Decimal, Decimal, Decimal]:
+# --- Primes facultatives (V6) -------------------------------------------------
+
+PRIMES_TYPES: dict[str, str] = {
+    "prime": "Prime",
+    "gratification": "Gratification",
+    "anciennete": "Prime d'ancienneté",
+    "salissure": "Prime de salissure",
+    "tenue": "Prime de tenue",
+    "heures_sup": "Heures supplémentaires",
+    "autres": "Autres primes",
+}
+
+
+@dataclass
+class PrimeEntree:
+    """Une prime saisie : montant en F CFA, ou taux en % du salaire de base."""
+
+    code: str
+    valeur: Decimal = D(0)
+    en_pourcent: bool = False
+    imposable: bool = True
+
+    @property
+    def libelle(self) -> str:
+        return PRIMES_TYPES.get(self.code, self.code)
+
+
+def _montant_prime(prime: PrimeEntree, salaire_base: Decimal) -> Decimal:
+    if prime.en_pourcent:
+        return arrondi(salaire_base * prime.valeur / 100)
+    return arrondi(prime.valeur)
+
+
+def _normaliser_primes(primes, prime: Decimal, gratification: Decimal) -> list[PrimeEntree]:
+    """Accepte la liste V6, plus les anciens champs `prime`/`gratification`
+    (montants en F, imposables) pour rester compatible avec l'ancien appelant."""
+    resultat = [p if isinstance(p, PrimeEntree) else PrimeEntree(**p) for p in (primes or [])]
+    for p in resultat:
+        if p.valeur < 0:
+            raise ValueError(f"La {p.libelle.lower()} ne peut pas être négative.")
+        if p.code not in PRIMES_TYPES:
+            raise ValueError(f"Type de prime inconnu : {p.code}.")
+    if prime > 0:
+        resultat.append(PrimeEntree("prime", D(prime)))
+    if gratification > 0:
+        resultat.append(PrimeEntree("gratification", D(gratification)))
+    return resultat
+
+
+def _evaluer(p: ParametresCalcul, salaire_base: Decimal, transport: Decimal, primes: list[PrimeEntree], parts) -> dict:
+    """Tout le calcul pour un salaire de base donné."""
     exonere = min(transport, p.plafond_exoneration_transport)
-    imposable = transport - exonere
-    return salaire_base + prime + gratification + imposable, exonere, imposable
+    excedent = transport - exonere
+    montants = [(pr, _montant_prime(pr, salaire_base)) for pr in primes]
+    imposables = sum((m for pr, m in montants if pr.imposable), D(0))
+    non_imposables = sum((m for pr, m in montants if not pr.imposable), D(0))
 
-
-def _net(p: ParametresCalcul, salaire_base, transport, prime, gratification, parts) -> dict:
-    brut_imp, exonere, transport_imposable = _brut_imposable(p, salaire_base, transport, prime, gratification)
+    brut_imp = salaire_base + excedent + imposables
     base_cnps = min(brut_imp, p.plafond_retraite)
     cnps = arrondi(base_cnps * p.cnps_retraite_salarie / 100)
     its_brut = arrondi(impot_brut(brut_imp, p.bareme_its))
@@ -154,12 +246,15 @@ def _net(p: ParametresCalcul, salaire_base, transport, prime, gratification, par
         raise ValueError(f"Le nombre de parts {cle} n'est pas configuré dans les paramètres.")
     reduction = min(its_brut, D(p.reduction_parts[cle]))
     its_net = its_brut - reduction
-    gains = salaire_base + transport + prime + gratification
+    gains = salaire_base + sum((m for _, m in montants), D(0)) + transport
     retenues = cnps + its_net
     return {
         "brut_imposable": brut_imp,
         "transport_exonere": exonere,
-        "transport_imposable": transport_imposable,
+        "transport_imposable": excedent,
+        "primes": montants,
+        "primes_imposables": imposables,
+        "primes_non_imposables": non_imposables,
         "base_cnps": base_cnps,
         "cnps": cnps,
         "its_brut": its_brut,
@@ -171,20 +266,34 @@ def _net(p: ParametresCalcul, salaire_base, transport, prime, gratification, par
     }
 
 
-def trouver_salaire_base(p: ParametresCalcul, net_cible: Decimal, transport: Decimal, parts) -> Decimal:
-    """Plus petit salaire de base entier dont le net (hors prime et
-    gratification) atteint `net_cible`. Le net croît toujours avec le
-    salaire (taux marginaux < 100 %), d'où la recherche par dichotomie."""
-    if net_cible < transport:
-        raise ValueError("Le net à payer ne peut pas être inférieur à l'indemnité de transport.")
-    bas, haut = 0, int(net_cible * 3) + 1
+def trouver_salaire_base(
+    p: ParametresCalcul, net_cible: Decimal, transport: Decimal, parts, primes: list[PrimeEntree] | None = None
+) -> tuple[Decimal, Decimal]:
+    """Renvoie (salaire de base, écart). Le net total croît avec le salaire de
+    base (taux marginaux < 100 %), d'où la dichotomie : plus petit entier dont
+    le net atteint la cible, comparé à son prédécesseur pour garder le plus
+    proche. `écart` = net obtenu − net souhaité (0 si exact)."""
+    primes = primes or []
+    if _evaluer(p, D(0), transport, primes, parts)["net"] > net_cible:
+        raise ValueError(
+            "Le net souhaité est inférieur aux éléments non soumis à l'impôt (transport exonéré, "
+            "primes non imposables) : même avec un salaire de base nul, le net serait supérieur."
+        )
+    bas, haut = 0, int(max(D(1000000), net_cible * 3))
+    if _evaluer(p, D(haut), transport, primes, parts)["net"] < net_cible:
+        raise ValueError("Le net souhaité ne peut pas être atteint avec ces paramètres.")
     while bas < haut:
         milieu = (bas + haut) // 2
-        if _net(p, D(milieu), transport, D(0), D(0), parts)["net"] >= net_cible:
+        if _evaluer(p, D(milieu), transport, primes, parts)["net"] >= net_cible:
             haut = milieu
         else:
             bas = milieu + 1
-    return D(bas)
+    a = _evaluer(p, D(bas), transport, primes, parts)["net"]
+    if bas > 0:
+        b = _evaluer(p, D(bas - 1), transport, primes, parts)["net"]
+        if abs(b - net_cible) < abs(a - net_cible):
+            return D(bas - 1), b - net_cible
+    return D(bas), a - net_cible
 
 
 def calculer(
@@ -192,17 +301,20 @@ def calculer(
     *,
     net_a_payer: Decimal,
     indemnite_transport: Decimal = D(0),
+    primes: list | None = None,
     prime: Decimal = D(0),
     gratification: Decimal = D(0),
     parts: Decimal = D(1),
 ) -> dict:
-    """Calcule le bulletin détaillé. Le net saisi détermine le salaire de
-    base ; la prime et la gratification s'y ajoutent (imposables) et font
-    donc monter le net final au-dessus de la cible."""
+    """Calcule le bulletin détaillé (lignes dans l'ordre du bulletin V6).
+    `prime` et `gratification` (montants en F, imposables) sont conservés pour
+    l'ancien appelant ; la saisie V6 passe par `primes`."""
     net_a_payer, indemnite_transport = D(net_a_payer), D(indemnite_transport)
-    prime, gratification = D(prime), D(gratification)
-    salaire_base = trouver_salaire_base(p, net_a_payer, indemnite_transport, parts)
-    r = _net(p, salaire_base, indemnite_transport, prime, gratification, parts)
+    if net_a_payer < 0 or indemnite_transport < 0:
+        raise ValueError("Aucun montant négatif n'est accepté.")
+    liste_primes = _normaliser_primes(primes, D(prime), D(gratification))
+    salaire_base, ecart = trouver_salaire_base(p, net_a_payer, indemnite_transport, parts, liste_primes)
+    r = _evaluer(p, salaire_base, indemnite_transport, liste_primes, parts)
     bi = r["brut_imposable"]
 
     def ligne(designation, *, base=None, taux=None, gain=None, retenue=None, charge=None, type_ligne="ligne"):
@@ -216,29 +328,43 @@ def calculer(
             "type_ligne": type_ligne,
         }
 
+    # 1. Salaire de base
     lignes = [ligne("Salaire de base", gain=salaire_base)]
-    if prime > 0:
-        lignes.append(ligne("Prime", gain=prime))
-    if gratification > 0:
-        lignes.append(ligne("Gratification", gain=gratification))
-    if indemnite_transport > 0:
-        libelle = "Indemnité de transport (non imposable)"
-        if r["transport_imposable"] > 0:
-            libelle = f"Indemnité de transport (imposable au-delà de {arrondi(p.plafond_exoneration_transport)})"
-        lignes.append(ligne(libelle, gain=indemnite_transport))
-
+    # 2. Une ligne par prime > 0
+    primes_detail = []
+    for pr, montant in r["primes"]:
+        if montant <= 0:
+            continue
+        designation = pr.libelle + ("" if pr.imposable else " (non imposable)")
+        if pr.en_pourcent:
+            lignes.append(ligne(designation, base=salaire_base, taux=_fmt_taux(pr.valeur), gain=montant))
+        else:
+            lignes.append(ligne(designation, gain=montant))
+        primes_detail.append(
+            {"code": pr.code, "libelle": pr.libelle, "montant": arrondi(montant),
+             "en_pourcent": pr.en_pourcent, "valeur": pr.valeur, "imposable": pr.imposable}
+        )
+    # 3. Indemnité de transport : non imposable, puis part imposable
+    if r["transport_exonere"] > 0:
+        lignes.append(ligne("Indemnité de transport non imposable", gain=r["transport_exonere"]))
+    if r["transport_imposable"] > 0:
+        lignes.append(ligne("Indemnité de transport imposable", gain=r["transport_imposable"]))
+    # 4. CNPS retraite
+    charge_retraite = arrondi(r["base_cnps"] * p.cnps_retraite_employeur / 100)
     lignes.append(
         ligne("CNPS retraite", base=r["base_cnps"], taux=_fmt_taux(p.cnps_retraite_salarie),
-              retenue=r["cnps"], charge=r["base_cnps"] * p.cnps_retraite_employeur / 100)
+              retenue=r["cnps"], charge=charge_retraite)
     )
+    # 5. Impôt brut / 6. Réduction (« − ») / 7. Impôt net (sous-total « = »)
     lignes.append(ligne("Impôt brut selon le barème", base=bi, taux="barème", retenue=r["its_brut"]))
     if r["reduction"] > 0:
         lignes.append(
-            ligne(f"Réduction d'impôt pour charges de famille ({_cle_parts(parts)} parts)",
-                  retenue=-r["reduction"])
+            ligne(f"− Réduction d'impôt pour charges de famille ({_cle_parts(parts)} parts)",
+                  retenue=r["reduction"], type_ligne="reduction")
         )
     lignes.append(ligne("Impôt net à payer (ITS)", retenue=r["its_net"], type_ligne="sous_total"))
 
+    # 8. et 9. Charges employeur
     base_pf = min(bi, p.plafond_pf_maternite_at)
     charges = [
         ("Prestations familiales", base_pf, p.prestations_familiales),
@@ -251,19 +377,31 @@ def calculer(
     for designation, base, taux in charges:
         lignes.append(ligne(designation, base=base, taux=_fmt_taux(taux), charge=base * taux / 100))
 
-    charges_total = arrondi(r["base_cnps"] * p.cnps_retraite_employeur / 100) + sum(
-        (arrondi(b * t / 100) for _, b, t in charges), D(0)
+    charges_total = charge_retraite + sum((arrondi(b * t / 100) for _, b, t in charges), D(0))
+    # 10. Totaux
+    total_gains = arrondi(r["gains"])
+    total_retenues = arrondi(r["retenues"])
+    lignes.append(
+        {**ligne("Totaux", gain=total_gains, retenue=total_retenues, charge=charges_total, type_ligne="total")}
     )
+    cout_total = bi + r["transport_exonere"] + r["primes_non_imposables"] + charges_total
     return {
         "salaire_base": arrondi(salaire_base),
         "brut_imposable": arrondi(bi),
         "net_a_payer": arrondi(r["net"]),
         "net_cible": arrondi(net_a_payer),
-        "total_gains": arrondi(r["gains"]),
-        "total_retenues": arrondi(r["retenues"]),
+        "ecart": arrondi(ecart),
+        "total_gains": total_gains,
+        "total_retenues": total_retenues,
         "total_charges_employeur": charges_total,
-        "cout_total_employeur": arrondi(r["gains"]) + charges_total,
+        "cout_total_employeur": arrondi(cout_total),
         "cnps_salarie": arrondi(r["cnps"]),
+        "its_brut": arrondi(r["its_brut"]),
+        "reduction": arrondi(r["reduction"]),
         "its_net": arrondi(r["its_net"]),
+        "transport_exonere": arrondi(r["transport_exonere"]),
+        "transport_imposable": arrondi(r["transport_imposable"]),
+        "primes": primes_detail,
+        "primes_non_imposables": arrondi(r["primes_non_imposables"]),
         "lignes": lignes,
     }

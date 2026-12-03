@@ -13,6 +13,9 @@
  * RCCM, adresse, email, téléphone, délai de paiement et plafond de crédit
  * ne sont plus saisis ici).
  *
+ * V6 : client OU fournisseur (aucun rôle présélectionné) ; le code commence par la
+ * racine du compte de regroupement (préremplie à la sélection du compte).
+ *
  * En édition, `code` n'est pas modifiable (identifiant stable) et les
  * comptes de regroupement s'enregistrent via leur propre bloc (route PUT
  * séparée côté backend, qui remplace toujours les deux valeurs ensemble).
@@ -40,49 +43,50 @@ const { data: comptes } = useComptesEntreprise(entrepriseId, computed(() => ({ l
 const { creer, modifier, modifierComptesCollectifs, desactiver, reactiver } =
   useMutationsTiers(entrepriseId);
 
+type Role = "" | "client" | "fournisseur";
+
 const formulaire = reactive({
   code: "",
   raison_sociale: "",
-  est_client: true,
-  est_fournisseur: false,
-  compte_client_id: "" as string,
-  compte_fournisseur_id: "" as string,
+  // V6 : aucun rôle présélectionné ; client OU fournisseur, jamais les deux.
+  role: "" as Role,
+  compte_id: "" as string,
 });
 
 // --- Comptes de regroupement proposés -----------------------------------------
 
-function comptesDeLaFamille(prefixe: string, idActuel: string) {
+const comptesProposes = computed(() => {
+  if (!formulaire.role) return [];
+  const prefixe = formulaire.role === "client" ? "41" : "40";
   return (comptes.value ?? [])
-    .filter((c) => c.numero.startsWith(prefixe) && (c.actif || c.id === idActuel))
+    .filter((c) => c.numero.startsWith(prefixe) && (c.actif || c.id === formulaire.compte_id))
     .sort((a, b) => a.numero.localeCompare(b.numero));
+});
+
+function radical(numero: string): string {
+  return numero.replace(/0+$/, "") || numero;
 }
 
-const comptesClients = computed(() => comptesDeLaFamille("41", formulaire.compte_client_id));
-const comptesFournisseurs = computed(() => comptesDeLaFamille("40", formulaire.compte_fournisseur_id));
+// Changer de rôle invalide le compte choisi (autre famille 41x / 40x).
+function choisirRole(role: Role): void {
+  if (formulaire.role === role) return;
+  formulaire.role = role;
+  formulaire.compte_id = "";
+}
 
-// Présélection : le premier compte de la famille (le plus général, ex. 411
-// ou 401), dès qu'un rôle est coché et qu'aucun compte n'est choisi.
+// Création : le code se préremplit avec la racine du compte choisi (ex. 411),
+// tant que la personne n'a pas saisi autre chose que l'ancienne racine.
 watch(
-  [() => formulaire.est_client, comptesClients],
-  () => {
-    if (formulaire.est_client && !formulaire.compte_client_id && comptesClients.value.length > 0) {
-      formulaire.compte_client_id = comptesClients.value[0].id;
+  () => formulaire.compte_id,
+  (id, ancienId) => {
+    if (enEdition.value) return;
+    const nouveau = comptesProposes.value.find((c) => c.id === id);
+    if (!nouveau) return;
+    const ancien = (comptes.value ?? []).find((c) => c.id === ancienId);
+    if (formulaire.code === "" || (ancien && formulaire.code === radical(ancien.numero))) {
+      formulaire.code = radical(nouveau.numero);
     }
   },
-  { immediate: true },
-);
-watch(
-  [() => formulaire.est_fournisseur, comptesFournisseurs],
-  () => {
-    if (
-      formulaire.est_fournisseur &&
-      !formulaire.compte_fournisseur_id &&
-      comptesFournisseurs.value.length > 0
-    ) {
-      formulaire.compte_fournisseur_id = comptesFournisseurs.value[0].id;
-    }
-  },
-  { immediate: true },
 );
 
 watch(
@@ -91,10 +95,13 @@ watch(
     if (!t) return;
     formulaire.code = t.code;
     formulaire.raison_sociale = t.raison_sociale;
-    formulaire.compte_client_id = t.compte_collectif_client_id ?? "";
-    formulaire.compte_fournisseur_id = t.compte_collectif_fournisseur_id ?? "";
-    formulaire.est_client = t.compte_collectif_client_id !== null;
-    formulaire.est_fournisseur = t.compte_collectif_fournisseur_id !== null;
+    if (t.compte_collectif_client_id) {
+      formulaire.role = "client";
+      formulaire.compte_id = t.compte_collectif_client_id;
+    } else if (t.compte_collectif_fournisseur_id) {
+      formulaire.role = "fournisseur";
+      formulaire.compte_id = t.compte_collectif_fournisseur_id;
+    }
   },
   { immediate: true },
 );
@@ -102,24 +109,19 @@ watch(
 // --- Validation commune aux deux blocs ----------------------------------------
 
 function erreurComptesRegroupement(): string | null {
-  if (!formulaire.est_client && !formulaire.est_fournisseur) {
-    return "Un tiers doit être client, fournisseur, ou les deux.";
-  }
-  if (formulaire.est_client && !formulaire.compte_client_id) {
-    return "Choisissez le compte de regroupement client (41x, ex. 411).";
-  }
-  if (formulaire.est_fournisseur && !formulaire.compte_fournisseur_id) {
-    return "Choisissez le compte de regroupement fournisseur (40x, ex. 401).";
+  if (!formulaire.role) return "Choisissez si le tiers est un client ou un fournisseur.";
+  if (!formulaire.compte_id) {
+    return formulaire.role === "client"
+      ? "Choisissez le compte de regroupement client (41x, ex. 411)."
+      : "Choisissez le compte de regroupement fournisseur (40x, ex. 401).";
   }
   return null;
 }
 
 function comptesChoisis() {
   return {
-    compte_collectif_client_id: formulaire.est_client ? formulaire.compte_client_id || null : null,
-    compte_collectif_fournisseur_id: formulaire.est_fournisseur
-      ? formulaire.compte_fournisseur_id || null
-      : null,
+    compte_collectif_client_id: formulaire.role === "client" ? formulaire.compte_id : null,
+    compte_collectif_fournisseur_id: formulaire.role === "fournisseur" ? formulaire.compte_id : null,
   };
 }
 
@@ -234,46 +236,34 @@ async function confirmerDesactivation(): Promise<void> {
           Le tiers est rattaché à un compte général : les écritures du tiers alimentent ce compte.
         </p>
 
-        <div class="grid grid-cols-2 gap-4">
-          <div class="space-y-2">
-            <label class="flex items-center gap-2 text-sm text-text">
-              <input v-model="formulaire.est_client" type="checkbox" />
+        <div class="space-y-3">
+          <div class="flex gap-6 text-sm text-text">
+            <label class="flex items-center gap-2">
+              <input type="radio" :checked="formulaire.role === 'client'" @change="choisirRole('client')" />
               Client (compte 41x)
             </label>
-            <select
-              v-model="formulaire.compte_client_id"
-              :disabled="!formulaire.est_client"
-              class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-50"
-            >
-              <option value="" disabled>— Choisir —</option>
-              <option v-for="c in comptesClients" :key="c.id" :value="c.id">
-                {{ c.numero }} — {{ c.libelle }}
-              </option>
-            </select>
-            <p v-if="formulaire.est_client && comptesClients.length === 0" class="text-xs text-danger">
-              Aucun compte 41x dans le plan comptable : importez ou créez d'abord le compte 411.
-            </p>
-          </div>
-
-          <div class="space-y-2">
-            <label class="flex items-center gap-2 text-sm text-text">
-              <input v-model="formulaire.est_fournisseur" type="checkbox" />
+            <label class="flex items-center gap-2">
+              <input type="radio" :checked="formulaire.role === 'fournisseur'" @change="choisirRole('fournisseur')" />
               Fournisseur (compte 40x)
             </label>
-            <select
-              v-model="formulaire.compte_fournisseur_id"
-              :disabled="!formulaire.est_fournisseur"
-              class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-50"
-            >
-              <option value="" disabled>— Choisir —</option>
-              <option v-for="c in comptesFournisseurs" :key="c.id" :value="c.id">
-                {{ c.numero }} — {{ c.libelle }}
-              </option>
-            </select>
-            <p v-if="formulaire.est_fournisseur && comptesFournisseurs.length === 0" class="text-xs text-danger">
-              Aucun compte 40x dans le plan comptable : importez ou créez d'abord le compte 401.
-            </p>
           </div>
+          <select
+            v-model="formulaire.compte_id"
+            :disabled="!formulaire.role"
+            class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-50"
+          >
+            <option value="" disabled>{{ formulaire.role ? "— Choisir le compte —" : "— Choisir d'abord client ou fournisseur —" }}</option>
+            <option v-for="c in comptesProposes" :key="c.id" :value="c.id">
+              {{ c.numero }} — {{ c.libelle }}
+            </option>
+          </select>
+          <p v-if="formulaire.role && comptesProposes.length === 0" class="text-xs text-danger">
+            Aucun compte {{ formulaire.role === "client" ? "41x" : "40x" }} dans le plan comptable : importez ou créez
+            d'abord le compte {{ formulaire.role === "client" ? "411" : "401" }}.
+          </p>
+          <p class="text-xs text-text-muted">
+            Un tiers est client OU fournisseur. Son code doit commencer par la racine du compte choisi (ex. 411001).
+          </p>
         </div>
       </fieldset>
     </BaseFormulaire>
@@ -281,39 +271,34 @@ async function confirmerDesactivation(): Promise<void> {
     <template v-if="enEdition && tiersExistant">
       <div class="space-y-4 rounded-lg border border-border bg-surface p-6">
         <h2 class="text-base font-semibold text-text">Compte de regroupement</h2>
-        <div class="grid grid-cols-2 gap-4">
-          <div class="space-y-2">
-            <label class="flex items-center gap-2 text-sm text-text">
-              <input v-model="formulaire.est_client" type="checkbox" />
+        <div class="space-y-3">
+          <div class="flex gap-6 text-sm text-text">
+            <label class="flex items-center gap-2">
+              <input type="radio" :checked="formulaire.role === 'client'" @change="choisirRole('client')" />
               Client (compte 41x)
             </label>
-            <select
-              v-model="formulaire.compte_client_id"
-              :disabled="!formulaire.est_client"
-              class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-50"
-            >
-              <option value="" disabled>— Choisir —</option>
-              <option v-for="c in comptesClients" :key="c.id" :value="c.id">
-                {{ c.numero }} — {{ c.libelle }}
-              </option>
-            </select>
-          </div>
-          <div class="space-y-2">
-            <label class="flex items-center gap-2 text-sm text-text">
-              <input v-model="formulaire.est_fournisseur" type="checkbox" />
+            <label class="flex items-center gap-2">
+              <input type="radio" :checked="formulaire.role === 'fournisseur'" @change="choisirRole('fournisseur')" />
               Fournisseur (compte 40x)
             </label>
-            <select
-              v-model="formulaire.compte_fournisseur_id"
-              :disabled="!formulaire.est_fournisseur"
-              class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-50"
-            >
-              <option value="" disabled>— Choisir —</option>
-              <option v-for="c in comptesFournisseurs" :key="c.id" :value="c.id">
-                {{ c.numero }} — {{ c.libelle }}
-              </option>
-            </select>
           </div>
+          <select
+            v-model="formulaire.compte_id"
+            :disabled="!formulaire.role"
+            class="w-full rounded-md border border-border px-3 py-2 text-text disabled:opacity-50"
+          >
+            <option value="" disabled>{{ formulaire.role ? "— Choisir le compte —" : "— Choisir d'abord client ou fournisseur —" }}</option>
+            <option v-for="c in comptesProposes" :key="c.id" :value="c.id">
+              {{ c.numero }} — {{ c.libelle }}
+            </option>
+          </select>
+          <p v-if="formulaire.role && comptesProposes.length === 0" class="text-xs text-danger">
+            Aucun compte {{ formulaire.role === "client" ? "41x" : "40x" }} dans le plan comptable : importez ou créez
+            d'abord le compte {{ formulaire.role === "client" ? "411" : "401" }}.
+          </p>
+          <p class="text-xs text-text-muted">
+            Un tiers est client OU fournisseur. Son code doit commencer par la racine du compte choisi (ex. 411001).
+          </p>
         </div>
         <p v-if="erreurComptes" class="text-sm text-danger">{{ erreurComptes }}</p>
         <p v-else-if="confirmeComptes" class="text-sm text-success">Compte de regroupement enregistré.</p>

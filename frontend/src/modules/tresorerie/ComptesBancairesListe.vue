@@ -68,7 +68,7 @@ const colonnes: ColonneTable<CompteBancaireResume>[] = [
   { cle: "libelle", libelle: "Libellé" },
   { cle: "banque", libelle: "Banque" },
   { cle: "numero_compte", libelle: "N° compte" },
-  { cle: "solde_initial", libelle: "Solde initial" },
+  { cle: "solde_ouverture", libelle: "Solde initial" },
   { cle: "solde_actuel", libelle: "Solde actuel" },
   { cle: "actif", libelle: "Statut" },
 ];
@@ -213,7 +213,7 @@ const champ =
       </template>
       <template #cell-banque="{ valeur }">{{ valeur ?? "—" }}</template>
       <template #cell-numero_compte="{ valeur }">{{ valeur ?? "—" }}</template>
-      <template #cell-solde_initial="{ valeur }">{{ formaterMontant(valeur as string) }}</template>
+      <template #cell-solde_ouverture="{ valeur }">{{ formaterMontant(valeur as string) || "0" }}</template>
       <template #cell-solde_actuel="{ ligne }">
         <span class="font-semibold tabular-nums" :class="Number(ligne.solde_actuel) < 0 ? 'text-danger' : ''">
           {{ formaterMontant(ligne.solde_actuel) || "0" }}
@@ -281,7 +281,7 @@ const champ =
             <input v-model="formulaire.iban" :class="champ" />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-medium text-text-muted">Solde initial</label>
+            <label class="mb-1 block text-xs font-medium text-text-muted">Solde initial (1er exercice, sans à-nouveau)</label>
             <input v-model.number="formulaire.solde_initial" type="number" step="0.01" :class="champ" />
             <p class="mt-1 text-xs text-text-muted">
               Pris en compte seulement tant que l'exercice n'a pas d'écriture « À nouveau » sur ce compte.

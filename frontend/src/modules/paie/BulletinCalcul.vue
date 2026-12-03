@@ -18,11 +18,14 @@ import { useExercices } from "@/modules/exercices/api";
 import {
   useCreerBulletinCalcule,
   useEnregistrerParametresPaie,
+  lireImageEnUrlDeDonnees,
   useListeEmployes,
+  useLogoPaie,
+  useMutationsLogo,
   useParametresPaie,
   useSimulerBulletin,
 } from "./api";
-import type { CalculBulletin, ParametresPaie } from "./types";
+import type { CalculBulletin, CodePrime, ParametresPaie, PrimeSaisie } from "./types";
 
 const router = useRouter();
 const { contexteActif, aPermission } = useAuth();
@@ -37,6 +40,29 @@ const { data: exercices } = useExercices(entrepriseId);
 const { data: parametresEnregistres } = useParametresPaie(entrepriseId);
 const enregistrerParametres = useEnregistrerParametresPaie(entrepriseId);
 const simuler = useSimulerBulletin(entrepriseId);
+const { data: logo } = useLogoPaie(entrepriseId);
+const mutationsLogo = useMutationsLogo(entrepriseId);
+const erreurLogo = ref<string | null>(null);
+async function choisirLogo(evenement: Event): Promise<void> {
+  const entree = evenement.target as HTMLInputElement;
+  const fichier = entree.files?.[0];
+  entree.value = "";
+  if (!fichier) return;
+  erreurLogo.value = null;
+  try {
+    await mutationsLogo.enregistrer.mutateAsync(await lireImageEnUrlDeDonnees(fichier));
+  } catch (e) {
+    erreurLogo.value = messageErreur(e);
+  }
+}
+async function retirerLogo(): Promise<void> {
+  erreurLogo.value = null;
+  try {
+    await mutationsLogo.supprimer.mutateAsync();
+  } catch (e) {
+    erreurLogo.value = messageErreur(e);
+  }
+}
 const creerBulletin = useCreerBulletinCalcule(entrepriseId);
 
 // --- Saisie -----------------------------------------------------------------
@@ -50,10 +76,36 @@ const saisie = reactive({
   mois: moisCourant(),
   net_a_payer: null as number | null,
   indemnite_transport: null as number | null,
-  prime: null as number | null,
-  gratification: null as number | null,
   parts: 1,
 });
+
+// V6 : 7 primes facultatives, chacune en F CFA ou en % du salaire de base, avec
+// une case « imposable » cochée par défaut. Une prime à 0 n'apparaît pas sur le bulletin.
+interface LignePrime {
+  code: CodePrime;
+  libelle: string;
+  valeur: number | null;
+  en_pourcent: boolean;
+  imposable: boolean;
+}
+const primes = reactive<LignePrime[]>(
+  (
+    [
+      ["prime", "Prime"],
+      ["gratification", "Gratification"],
+      ["anciennete", "Prime d'ancienneté"],
+      ["salissure", "Prime de salissure"],
+      ["tenue", "Prime de tenue"],
+      ["heures_sup", "Heures supplémentaires"],
+      ["autres", "Autres primes"],
+    ] as [CodePrime, string][]
+  ).map(([code, libelle]) => ({ code, libelle, valeur: null, en_pourcent: false, imposable: true })),
+);
+function primesSaisies(): PrimeSaisie[] {
+  return primes
+    .filter((p) => (p.valeur ?? 0) > 0)
+    .map((p) => ({ code: p.code, valeur: p.valeur ?? 0, en_pourcent: p.en_pourcent, imposable: p.imposable }));
+}
 const nombresDeParts = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 
 const employe = computed(() => (employes.value ?? []).find((e) => e.id === saisie.employe_id));
@@ -95,15 +147,19 @@ watch(
   { immediate: true },
 );
 
-const champsParametres: { cle: keyof ParametresPaie; libelle: string }[] = [
+// V6 : seuls deux paramètres se modifient, dans une plage bornée ; les autres
+// (réglementation) sont verrouillés et affichés en lecture seule.
+const champsModifiables: { cle: keyof ParametresPaie; libelle: string; min: number; max: number; pas: string }[] = [
+  { cle: "accident_travail", libelle: "Accident du travail % (de 2 à 5)", min: 2, max: 5, pas: "0.01" },
+  { cle: "plafond_exoneration_transport", libelle: "Plafond d'exonération du transport (0 à 30 000 F)", min: 0, max: 30000, pas: "1" },
+];
+const champsVerrouilles: { cle: keyof ParametresPaie; libelle: string }[] = [
   { cle: "cnps_retraite_salarie", libelle: "CNPS retraite salarié %" },
-  { cle: "plafond_retraite", libelle: "Plafond retraite" },
+  { cle: "plafond_retraite", libelle: "Plafond retraite (mensuel)" },
   { cle: "cnps_retraite_employeur", libelle: "CNPS retraite employeur %" },
   { cle: "prestations_familiales", libelle: "Prestations familiales %" },
   { cle: "maternite", libelle: "Maternité %" },
-  { cle: "accident_travail", libelle: "Accident du travail %" },
   { cle: "plafond_pf_maternite_at", libelle: "Plafond PF, maternité, AT" },
-  { cle: "plafond_exoneration_transport", libelle: "Plafond exonération transport" },
   { cle: "part_patronale_is", libelle: "Part patronale I.S. locaux %" },
   { cle: "taxe_apprentissage", libelle: "Taxe d'apprentissage %" },
   { cle: "taxe_formation_continue", libelle: "Taxe formation prof. continue %" },
@@ -142,8 +198,7 @@ function donneesCalcul() {
   return {
     net_a_payer: saisie.net_a_payer ?? 0,
     indemnite_transport: saisie.indemnite_transport ?? 0,
-    prime: saisie.prime ?? 0,
-    gratification: saisie.gratification ?? 0,
+    primes: primesSaisies(),
     parts: saisie.parts,
     parametres: parametres.value,
   };
@@ -232,26 +287,35 @@ function montant(v: string | null): string {
         <p v-if="!exercice" class="mt-1 text-xs text-danger">Aucun exercice ne couvre ce mois.</p>
       </div>
       <div>
-        <label class="mb-1 block text-xs font-medium text-text-muted">Net à payer (F CFA)</label>
+        <label class="mb-1 block text-xs font-medium text-text-muted">Net à payer souhaité (F CFA)</label>
         <MontantInput v-model="saisie.net_a_payer" />
+        <p v-if="calcul && Number(calcul.ecart) !== 0" class="mt-1 text-xs text-warning">
+          Écart de {{ formaterMontant(Math.abs(Number(calcul.ecart))) }} F avec le net demandé (arrondis).
+        </p>
       </div>
       <div>
         <label class="mb-1 block text-xs font-medium text-text-muted">Indemnité de transport (F CFA)</label>
         <MontantInput v-model="saisie.indemnite_transport" />
       </div>
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <label class="mb-1 block text-xs font-medium text-text-muted">Prime (F CFA)</label>
-          <MontantInput v-model="saisie.prime" />
+      <div class="space-y-2">
+        <p class="text-xs font-medium text-text-muted">Primes facultatives (0 = absente du bulletin)</p>
+        <div v-for="p in primes" :key="p.code" class="grid grid-cols-[1fr_auto] items-center gap-2 rounded-md border border-border p-2">
+          <span class="text-sm text-text">{{ p.libelle }}</span>
+          <label class="flex items-center gap-1 text-xs text-text-muted">
+            <input v-model="p.imposable" type="checkbox" />
+            imposable
+          </label>
+          <MontantInput v-model="p.valeur" />
+          <select v-model="p.en_pourcent" class="rounded-md border border-border px-2 py-1.5 text-sm text-text">
+            <option :value="false">F CFA</option>
+            <option :value="true">% du salaire de base</option>
+          </select>
         </div>
-        <div>
-          <label class="mb-1 block text-xs font-medium text-text-muted">Gratification (F CFA)</label>
-          <MontantInput v-model="saisie.gratification" />
-        </div>
+        <p class="text-xs text-text-muted">
+          Le net saisi inclut les primes : le salaire de base est retrouvé pour que le net total corresponde.
+          Une prime décochée « imposable » s'ajoute au net sans impôt ni cotisation.
+        </p>
       </div>
-      <p class="-mt-2 text-xs text-text-muted">
-        La prime et la gratification s'ajoutent au brut imposable : le net final dépasse alors le net saisi.
-      </p>
       <div>
         <label class="mb-1 block text-xs font-medium text-text-muted">Nombre de parts</label>
         <select v-model.number="saisie.parts" class="w-full rounded-md border border-border px-3 py-2 text-sm text-text">
@@ -262,45 +326,50 @@ function montant(v: string | null): string {
       <!-- Paramètres -->
       <div class="border-t border-border pt-3">
         <button type="button" class="text-sm font-medium text-text" @click="parametresOuverts = !parametresOuverts">
-          {{ parametresOuverts ? "▾" : "▸" }} Paramètres (à confirmer avec votre comptable)
+          {{ parametresOuverts ? "▾" : "▸" }} Paramètres de paie
         </button>
         <div v-if="parametresOuverts && parametres" class="mt-3 space-y-4">
-          <div class="grid grid-cols-2 gap-3">
-            <div v-for="c in champsParametres" :key="c.cle">
+          <div class="grid grid-cols-1 gap-3">
+            <div v-for="c in champsModifiables" :key="c.cle">
               <label class="mb-1 block text-xs font-medium text-text-muted">{{ c.libelle }}</label>
               <input
                 type="number"
-                step="any"
-                min="0"
+                :step="c.pas"
+                :min="c.min"
+                :max="c.max"
                 :value="valeurChamp(c.cle)"
-                class="w-full rounded-md border border-border px-3 py-2 text-sm text-text"
+                :disabled="!aPermission('rubrique_paie.modifier')"
+                class="w-full rounded-md border border-border px-3 py-2 text-sm text-text disabled:opacity-60"
                 @input="changerChamp(c.cle, $event)"
               />
             </div>
           </div>
 
           <div>
-            <p class="mb-1 text-xs font-medium text-text-muted">Barème ITS mensuel (taux par tranche)</p>
-            <div v-for="(t, i) in parametres.bareme_its" :key="i" class="mb-1 grid grid-cols-2 items-center gap-2 text-sm">
-              <div v-if="t.jusqu_a !== null" class="flex items-center gap-1">
-                <span class="text-xs text-text-muted">jusqu'à</span>
-                <input v-model.number="t.jusqu_a" type="number" min="1" class="w-full rounded-md border border-border px-2 py-1.5 text-sm text-text" @input="parametresModifies = true" />
-              </div>
-              <span v-else class="text-xs text-text-muted">au-delà</span>
-              <div class="flex items-center gap-1">
-                <input v-model.number="t.taux" type="number" step="any" min="0" max="100" class="w-full rounded-md border border-border px-2 py-1.5 text-sm text-text" @input="parametresModifies = true" />
-                <span class="text-xs text-text-muted">%</span>
-              </div>
+            <p class="mb-1 text-xs font-medium text-text-muted">Paramètres réglementaires (non modifiables)</p>
+            <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+              <template v-for="c in champsVerrouilles" :key="c.cle">
+                <span class="text-text-muted">{{ c.libelle }}</span>
+                <span class="text-right tabular-nums text-text">{{ formaterMontant(valeurChamp(c.cle)) }}</span>
+              </template>
             </div>
           </div>
 
           <div>
-            <p class="mb-1 text-xs font-medium text-text-muted">Réduction d'impôt pour charges de famille (F CFA par nombre de parts)</p>
-            <div class="grid grid-cols-3 gap-2">
-              <div v-for="k in clesReductions" :key="k">
-                <label class="mb-0.5 block text-xs text-text-muted">{{ k }} part(s)</label>
-                <input v-model.number="parametres.reduction_parts[k]" type="number" min="0" class="w-full rounded-md border border-border px-2 py-1.5 text-sm text-text" @input="parametresModifies = true" />
-              </div>
+            <p class="mb-1 text-xs font-medium text-text-muted">Barème ITS mensuel (non modifiable)</p>
+            <div v-for="(t, i) in parametres.bareme_its" :key="i" class="grid grid-cols-2 gap-2 text-xs">
+              <span class="text-text-muted">{{ t.jusqu_a !== null ? `jusqu'à ${formaterMontant(t.jusqu_a)}` : "au-delà" }}</span>
+              <span class="text-right tabular-nums text-text">{{ t.taux }} %</span>
+            </div>
+          </div>
+
+          <div>
+            <p class="mb-1 text-xs font-medium text-text-muted">Réduction pour charges de famille (non modifiable)</p>
+            <div class="grid grid-cols-3 gap-x-2 gap-y-1 text-xs">
+              <template v-for="k in clesReductions" :key="k">
+                <span class="text-text-muted">{{ k }} part(s)</span>
+                <span class="col-span-2 text-right tabular-nums text-text">{{ formaterMontant(parametres.reduction_parts[k]) }} F</span>
+              </template>
             </div>
           </div>
 
@@ -327,9 +396,25 @@ function montant(v: string | null): string {
       <h2 class="text-base font-semibold text-text">Bulletin de paie</h2>
 
       <div class="flex flex-wrap items-start justify-between gap-2 text-sm">
-        <div>
-          <p class="font-semibold text-text">{{ nomEntreprise || "Entreprise" }}</p>
-          <p class="text-text-muted">{{ employe?.poste || "Fonction" }}</p>
+        <div class="flex items-start gap-3">
+          <!-- Logo de l'entreprise (enregistré une fois pour tous les bulletins) -->
+          <div class="flex shrink-0 flex-col items-center gap-1">
+            <img v-if="logo" :src="logo" alt="Logo" class="h-12 w-12 rounded-md border border-border object-contain" />
+            <div v-else class="flex h-12 w-12 items-center justify-center rounded-md border border-dashed border-border text-[10px] text-text-muted">
+              Logo
+            </div>
+            <div v-if="aPermission('rubrique_paie.modifier')" class="flex gap-1 text-[10px]">
+              <label class="cursor-pointer text-primary hover:underline">
+                {{ logo ? "Changer" : "Ajouter" }}
+                <input type="file" accept="image/png,image/jpeg,image/webp" class="hidden" @change="choisirLogo" />
+              </label>
+              <button v-if="logo" type="button" class="text-danger hover:underline" @click="retirerLogo">Retirer</button>
+            </div>
+          </div>
+          <div>
+            <p class="font-semibold text-text">{{ nomEntreprise || "Entreprise" }}</p>
+            <p class="text-text-muted">{{ employe?.poste || "Fonction" }}</p>
+          </div>
         </div>
         <div class="text-right">
           <p class="font-semibold text-text">{{ employe ? `${employe.prenom} ${employe.nom}` : "Nom de l'employé" }}</p>
@@ -337,6 +422,7 @@ function montant(v: string | null): string {
         </div>
       </div>
 
+      <p v-if="erreurLogo" class="text-xs text-danger">{{ erreurLogo }}</p>
       <p v-if="erreurCalcul" class="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{{ erreurCalcul }}</p>
       <p v-else-if="!calcul" class="rounded-md bg-surface-muted px-3 py-6 text-center text-sm text-text-muted">
         Saisissez le net à payer pour voir le bulletin se calculer.
@@ -356,7 +442,7 @@ function montant(v: string | null): string {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(l, i) in calcul.lignes" :key="i" class="border-b border-border">
+              <tr v-for="(l, i) in calcul.lignes.filter((x) => x.type_ligne !== 'total')" :key="i" class="border-b border-border">
                 <td class="px-3 py-2" :class="l.type_ligne === 'sous_total' ? 'font-semibold italic text-text' : 'text-text'">
                   {{ l.designation }}
                 </td>

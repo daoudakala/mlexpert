@@ -28,6 +28,12 @@ export interface ImmobilisationMiseAJour {
   categorie?: string | null;
   numero_inventaire?: string | null;
   fournisseur_id?: string | null;
+  // Plan d'amortissement : modifiable tant qu'aucune dotation n'est comptabilisée.
+  date_mise_en_service?: string;
+  valeur_residuelle?: number;
+  duree_amortissement_annees?: number;
+  methode_amortissement?: MethodeAmortissement;
+  taux_degressif?: number | null;
 }
 
 export interface Immobilisation {
@@ -50,12 +56,17 @@ export interface Immobilisation {
   fournisseur_id: string | null;
   // Ligne d'écriture d'acquisition d'où la fiche a été reprise (null si saisie à la main).
   ligne_acquisition_id: string | null;
+  // Écriture comptable d'où la fiche a été reprise automatiquement (null si saisie à la main).
+  ecriture_acquisition_id: string | null;
   date_sortie: string | null;
   prix_cession: string | null;
   valeur_nette_comptable_sortie: string | null;
   plus_ou_moins_value: string | null;
   ecriture_sortie_id: string | null;
   cree_le: string;
+  // V6 : somme des dotations pratiquées ; valeur résiduelle = origine − cumul.
+  cumul_amortissement: string;
+  valeur_nette: string;
 }
 
 export interface LigneAmortissement {

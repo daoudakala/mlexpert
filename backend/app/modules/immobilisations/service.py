@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.exceptions import RessourceIntrouvable, ValidationMetier
@@ -898,6 +898,22 @@ class ServiceImmobilisations:
 
     # --- Aides internes -------------------------------------------------------
 
+    def cumuls_pratiques(self, immobilisation_ids: list[uuid.UUID]) -> dict[uuid.UUID, Decimal]:
+        """V6 : somme des dotations PRATIQUÉES (comptabilisées) par
+        immobilisation — un seul aller-retour base."""
+        if not immobilisation_ids:
+            return {}
+        lignes = self.db.execute(
+            select(LigneAmortissement.immobilisation_id, func.coalesce(func.sum(LigneAmortissement.dotation), 0))
+            .where(
+                LigneAmortissement.entreprise_id == self.entreprise_id,
+                LigneAmortissement.immobilisation_id.in_(immobilisation_ids),
+                LigneAmortissement.statut == StatutLigneAmortissement.COMPTABILISE.value,
+            )
+            .group_by(LigneAmortissement.immobilisation_id)
+        ).all()
+        return {i: Decimal(t) for i, t in lignes}
+
     def _cumul_et_vnc(self, immobilisation: Immobilisation) -> tuple[Decimal, Decimal]:
         """Cumul d'amortissements et valeur nette comptable au dernier
         état connu (dernière `LigneAmortissement` générée, ou aucune
@@ -956,7 +972,7 @@ class ServiceImmobilisations:
             base_ligne = vnc_debut
             taux_applique = immobilisation.taux_degressif
             dotation_theorique = (base_ligne * taux_applique / Decimal("100") * mois / Decimal("12")).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
+                Decimal("1"), rounding=ROUND_HALF_UP
             )
         else:
             base_ligne = base_totale
@@ -965,10 +981,19 @@ class ServiceImmobilisations:
             )
             dotation_theorique = (
                 base_ligne / immobilisation.duree_amortissement_annees * mois / Decimal("12")
-            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
+        # V6 : les dotations sont en francs entiers (demi supérieur). Les
+        # arrondis successifs peuvent laisser un petit reliquat (quelques
+        # francs) après la dernière dotation : tant que ce reliquat est
+        # inférieur à la durée en années (un franc d'arrondi par an au plus),
+        # il est absorbé par la dotation en cours, pour que le cumul atteigne
+        # exactement la base amortissable.
         reliquat = base_totale - cumul_avant
         dotation = min(dotation_theorique, reliquat)
+        reste = reliquat - dotation
+        if 0 < reste < Decimal(immobilisation.duree_amortissement_annees):
+            dotation = reliquat
         return base_ligne, taux_applique, dotation
 
     def _valider_donnees_creation(self, donnees: ImmobilisationCreation) -> None:

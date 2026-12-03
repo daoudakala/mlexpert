@@ -336,7 +336,7 @@ class ServiceTresorerie:
 
         compte_ids = [c.compte_comptable_id for c in comptes_bancaires]
         exercice = self._exercice_choisi(exercice_id)
-        soldes: dict[uuid.UUID, tuple[Decimal, int]] = {}
+        soldes: dict[uuid.UUID, tuple[Decimal, int, Decimal]] = {}
         if exercice is not None:
             requete = (
                 select(
@@ -344,6 +344,19 @@ class ServiceTresorerie:
                     func.coalesce(func.sum(LigneEcriture.debit - LigneEcriture.credit), 0),
                     func.coalesce(
                         func.sum(case((Journal.type_journal == TypeJournal.A_NOUVEAUX.value, 1), else_=0)),
+                        0,
+                    ),
+                    # V6 : solde d'ouverture = écritures « À nouveau » seules.
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    Journal.type_journal == TypeJournal.A_NOUVEAUX.value,
+                                    LigneEcriture.debit - LigneEcriture.credit,
+                                ),
+                                else_=0,
+                            )
+                        ),
                         0,
                     ),
                 )
@@ -358,7 +371,7 @@ class ServiceTresorerie:
                 )
                 .group_by(LigneEcriture.compte_id)
             )
-            soldes = {cid: (total, nb_an) for cid, total, nb_an in self.db.execute(requete).all()}
+            soldes = {cid: (total, nb_an, ouv) for cid, total, nb_an, ouv in self.db.execute(requete).all()}
 
         requete_rapp = (
             select(ReleveBancaire.compte_bancaire_id, func.max(LigneReleve.date_operation))
@@ -392,13 +405,16 @@ class ServiceTresorerie:
 
         resume: list[dict] = []
         for cb in comptes_bancaires:
-            total, nb_an = soldes.get(cb.compte_comptable_id, (Decimal("0"), 0))
-            # Le solde initial du compte ne sert qu'au tout premier exercice,
-            # et seulement s'il n'a pas déjà son à-nouveau. Les exercices
-            # suivants s'ouvrent uniquement par leurs écritures « À nouveau ».
-            solde = Decimal(total) + (
-                cb.solde_initial if (premier_exercice and nb_an == 0) else Decimal("0")
-            )
+            total, nb_an, ouverture_an = soldes.get(cb.compte_comptable_id, (Decimal("0"), 0, Decimal("0")))
+            # Le solde initial saisi sur la fiche ne sert qu'au tout premier
+            # exercice, et seulement s'il n'a pas déjà son à-nouveau. Les
+            # exercices suivants s'ouvrent uniquement par leurs écritures
+            # « À nouveau ».
+            initial_fiche = cb.solde_initial if (premier_exercice and nb_an == 0) else Decimal("0")
+            solde = Decimal(total) + initial_fiche
+            # V6 : colonne « Solde initial » = solde d'ouverture au 01/01/N,
+            # c'est-à-dire exactement ce qui est compté comme ouverture.
+            solde_ouverture = Decimal(ouverture_an) + initial_fiche
             numero = numeros.get(cb.compte_comptable_id)
             resume.append(
                 {
@@ -416,6 +432,7 @@ class ServiceTresorerie:
                     "numero_compte_comptable": numero,
                     "journal_code": codes.get(cb.journal_id),
                     "type_compte": "caisse" if (numero or "").startswith("57") else "banque",
+                    "solde_ouverture": solde_ouverture,
                     "solde_actuel": solde,
                     "dernier_rapprochement": rapprochements.get(cb.id),
                 }

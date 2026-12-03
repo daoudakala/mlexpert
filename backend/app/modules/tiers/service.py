@@ -6,6 +6,9 @@ pour vérifier qu'un compte collectif référencé existe bien, est éligible
 (`est_collectif`) et actif — cette vérification traverse les modules mais
 reste dans le bon sens (`tiers` dépend de `comptabilite`, jamais l'inverse).
 
+V6 : client XOR fournisseur ; le code du tiers commence par la racine de son
+compte de regroupement (411 / 401).
+
 `creer_tiers` ne bloque JAMAIS sur un NIF déjà vu : un même NIF peut
 légitimement correspondre à plusieurs établissements d'une même société.
 Il avertit (`Conflit`, avec le détail des tiers existants) et laisse
@@ -52,16 +55,17 @@ class ServiceTiers:
         compte_collectif_fournisseur_id: uuid.UUID | None = None,
         confirmer_malgre_doublon: bool = False,
     ) -> Tiers:
-        if compte_collectif_client_id is None and compte_collectif_fournisseur_id is None:
-            raise ValidationMetier("Un tiers doit être client, fournisseur, ou les deux.")
+        self._verifier_client_xor_fournisseur(compte_collectif_client_id, compte_collectif_fournisseur_id)
+        code = code.strip()
 
         if self.tiers.obtenir_par_code(code) is not None:
             raise Conflit(f"Le tiers {code} existe déjà pour cette entreprise.")
 
         if compte_collectif_client_id is not None:
-            self._valider_compte_collectif(compte_collectif_client_id, "client")
-        if compte_collectif_fournisseur_id is not None:
-            self._valider_compte_collectif(compte_collectif_fournisseur_id, "fournisseur")
+            compte = self._valider_compte_collectif(compte_collectif_client_id, "client")
+        else:
+            compte = self._valider_compte_collectif(compte_collectif_fournisseur_id, "fournisseur")
+        self._verifier_racine_code(code, compte)
 
         if nif and not confirmer_malgre_doublon:
             doublons = self.tiers.rechercher_par_nif(nif)
@@ -160,14 +164,14 @@ class ServiceTiers:
         """Les deux valeurs sont remplacées ensemble (pas de mise à jour
         partielle) : `None` retire explicitement le rôle correspondant, ce
         qui évite l'ambiguïté d'un appel qui "oublierait" un paramètre."""
-        if compte_collectif_client_id is None and compte_collectif_fournisseur_id is None:
-            raise ValidationMetier("Un tiers doit être client, fournisseur, ou les deux.")
+        self._verifier_client_xor_fournisseur(compte_collectif_client_id, compte_collectif_fournisseur_id)
 
         tiers = self._obtenir_ou_lever(tiers_id)
         if compte_collectif_client_id is not None:
-            self._valider_compte_collectif(compte_collectif_client_id, "client")
-        if compte_collectif_fournisseur_id is not None:
-            self._valider_compte_collectif(compte_collectif_fournisseur_id, "fournisseur")
+            compte = self._valider_compte_collectif(compte_collectif_client_id, "client")
+        else:
+            compte = self._valider_compte_collectif(compte_collectif_fournisseur_id, "fournisseur")
+        self._verifier_racine_code(tiers.code, compte)
 
         tiers.compte_collectif_client_id = compte_collectif_client_id
         tiers.compte_collectif_fournisseur_id = compte_collectif_fournisseur_id
@@ -243,7 +247,31 @@ class ServiceTiers:
             raise RessourceIntrouvable("Tiers introuvable.")
         return tiers
 
-    def _valider_compte_collectif(self, compte_id: uuid.UUID, role: str) -> None:
+    @staticmethod
+    def _verifier_client_xor_fournisseur(
+        client_id: uuid.UUID | None, fournisseur_id: uuid.UUID | None
+    ) -> None:
+        """V6 : un tiers est client OU fournisseur, jamais les deux."""
+        if client_id is None and fournisseur_id is None:
+            raise ValidationMetier("Un tiers doit être client ou fournisseur.")
+        if client_id is not None and fournisseur_id is not None:
+            raise ValidationMetier(
+                "Un tiers est client OU fournisseur, pas les deux : crée deux fiches si besoin."
+            )
+
+    @staticmethod
+    def _verifier_racine_code(code: str, compte) -> None:
+        """V6 : la racine du code du tiers (411…, 401…) doit être celle de son
+        compte de regroupement. La racine du compte est son numéro sans les
+        zéros de bourrage à droite (« 411000 » → « 411 »)."""
+        racine = compte.numero.rstrip("0") or compte.numero
+        if not code.startswith(racine):
+            raise ValidationMetier(
+                f"Le code du tiers « {code} » doit commencer par la racine de son compte de "
+                f"regroupement ({racine}, compte {compte.numero}) — ex. {racine}001."
+            )
+
+    def _valider_compte_collectif(self, compte_id: uuid.UUID, role: str):
         """Le compte de regroupement d'un tiers est un compte général de la
         classe 4 : 41x pour un client (ex. 411), 40x pour un fournisseur
         (ex. 401). Un compte de cette famille qui n'est pas encore marqué
@@ -265,3 +293,4 @@ class ServiceTiers:
             compte.est_collectif = True
             compte.lettrable = True
             self.db.flush()
+        return compte
