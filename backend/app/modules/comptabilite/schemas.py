@@ -295,6 +295,9 @@ class LigneLettrageLecture(BaseModel):
     credit: Decimal
     tiers_id: uuid.UUID | None
     code_lettrage: str | None
+    # Code du journal de l'écriture porteuse : le lettrage exige des lignes d'au moins
+    # deux journaux différents (sans ce champ l'écran ne le voit jamais).
+    code_journal: str | None = None
 
 
 class LettrageDemande(BaseModel):

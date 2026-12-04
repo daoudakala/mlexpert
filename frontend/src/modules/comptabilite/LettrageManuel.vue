@@ -38,7 +38,6 @@ import {
   useComptesEntreprise,
   useLignesLettrage,
   useMutationsLettrage,
-  useProchaineLettre,
 } from "./api";
 import { useListeTiers } from "@/modules/tiers/api";
 import { proposerGroupesLettrage } from "./proposerGroupesLettrage";
@@ -72,10 +71,9 @@ const pretAAfficher = computed(() => !!compteId.value && (!compteActif.value?.es
 
 function surChangementCompte(): void {
   tiersId.value = null;
-  selection.clear();
+  viderLettres();
   messageLettrage.value = null;
   erreurLettrage.value = null;
-  lettreChoisie.value = "";
 }
 
 const onglet = ref<"non-lettrees" | "lettrees">("non-lettrees");
@@ -96,7 +94,7 @@ const filtresLettrees = computed(() => ({
 }));
 const { data: lignesLettrees, isLoading: chargementLettrees } = useLignesLettrage(
   entrepriseId,
-  computed(() => (pretAAfficher.value && onglet.value === "lettrees" ? compteId.value : null)),
+  computed(() => (pretAAfficher.value ? compteId.value : null)),
   filtresLettrees,
 );
 
@@ -112,27 +110,96 @@ const groupesLettres = computed(() => {
 
 // --- Sélection pour un nouveau lettrage -------------------------------------
 
-const selection = reactive(new Set<string>());
+// V7 : on saisit une LETTRE directement sur chaque ligne (comme dans un tableur). Les lignes
+// qui portent la même lettre forment un lettrage, valide quand débit = crédit, avec au moins
+// deux journaux, et si la lettre n'est pas déjà prise sur ce compte.
 
-function basculerSelection(ligne: LigneLettrage): void {
-  if (selection.has(ligne.id)) selection.delete(ligne.id);
-  else selection.add(ligne.id);
+const lettres = reactive<Record<string, string>>({}); // id de ligne → lettre saisie
+
+function saisirLettre(ligne: LigneLettrage, valeur: string): void {
+  const v = valeur.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3);
+  if (v) lettres[ligne.id] = v;
+  else delete lettres[ligne.id];
 }
 
-const lignesSelectionnees = computed(() =>
-  (lignesNonLettrees.value ?? []).filter((l) => selection.has(l.id)),
+function viderLettres(): void {
+  for (const k of Object.keys(lettres)) delete lettres[k];
+}
+
+// Lettres déjà utilisées (lettrages enregistrés) sur ce compte.
+const lettresServeur = computed(
+  () => new Set((lignesLettrees.value ?? []).map((l) => l.code_lettrage).filter((c): c is string => !!c)),
 );
-const solde = computed(() =>
-  lignesSelectionnees.value.reduce((s, l) => s + (Number(l.debit) - Number(l.credit)), 0),
-);
-const equilibre = computed(() => Math.abs(solde.value) < 0.005);
-const nbJournaux = computed(
-  () => new Set(lignesSelectionnees.value.map((l) => l.code_journal ?? "")).size,
-);
-const plusieursJournaux = computed(() => nbJournaux.value >= 2);
-const peutLettrer = computed(
-  () => lignesSelectionnees.value.length >= 2 && equilibre.value && plusieursJournaux.value,
-);
+
+function lettreDepuisRang(rang: number): string {
+  let lettre = "";
+  let r = rang + 1;
+  while (r > 0) {
+    const reste = (r - 1) % 26;
+    lettre = String.fromCharCode(65 + reste) + lettre;
+    r = Math.floor((r - 1) / 26);
+  }
+  return lettre;
+}
+
+// Première lettre libre : ni déjà enregistrée, ni déjà saisie à l'écran.
+const prochaineLettreLibre = computed(() => {
+  const prises = new Set<string>([...lettresServeur.value, ...Object.values(lettres)]);
+  for (let r = 0; ; r++) {
+    const l = lettreDepuisRang(r);
+    if (!prises.has(l)) return l;
+  }
+});
+
+interface GroupeSaisi {
+  lettre: string;
+  lignes: LigneLettrage[];
+  debit: number;
+  credit: number;
+  equilibre: boolean;
+  plusieursJournaux: boolean;
+  lettreLibre: boolean;
+  valide: boolean;
+}
+
+const groupesSaisis = computed<GroupeSaisi[]>(() => {
+  const parLettre = new Map<string, LigneLettrage[]>();
+  for (const l of lignesNonLettrees.value ?? []) {
+    const lettre = lettres[l.id];
+    if (!lettre) continue;
+    if (!parLettre.has(lettre)) parLettre.set(lettre, []);
+    parLettre.get(lettre)!.push(l);
+  }
+  return Array.from(parLettre.entries())
+    .sort(([a], [b]) => a.length - b.length || a.localeCompare(b))
+    .map(([lettre, lignes]) => {
+      const debit = lignes.reduce((s, l) => s + Number(l.debit), 0);
+      const credit = lignes.reduce((s, l) => s + Number(l.credit), 0);
+      const equilibre = Math.abs(debit - credit) < 0.005;
+      const plusieursJournaux = new Set(lignes.map((l) => l.code_journal ?? "")).size >= 2;
+      const lettreLibre = !lettresServeur.value.has(lettre);
+      return {
+        lettre,
+        lignes,
+        debit,
+        credit,
+        equilibre,
+        plusieursJournaux,
+        lettreLibre,
+        valide: lignes.length >= 2 && equilibre && plusieursJournaux && lettreLibre,
+      };
+    });
+});
+
+const groupesValides = computed(() => groupesSaisis.value.filter((g) => g.valide));
+
+function raisonGroupe(g: GroupeSaisi): string {
+  if (!g.lettreLibre) return `La lettre ${g.lettre} est déjà utilisée sur ce compte.`;
+  if (g.lignes.length < 2) return "Il faut au moins deux lignes avec cette lettre.";
+  if (!g.equilibre) return `Non équilibré : écart ${formaterMontant(g.debit - g.credit)}.`;
+  if (!g.plusieursJournaux) return "Il faut des lignes d'au moins deux journaux différents.";
+  return "";
+}
 
 // --- Rapprochement des tiers : suggestions automatiques ---------------------
 
@@ -144,21 +211,14 @@ const propositions = computed(() =>
 );
 
 function selectionnerProposition(lignes: LigneLettrage[]): void {
-  selection.clear();
-  for (const l of lignes) selection.add(l.id);
+  // Attribue la prochaine lettre libre à toutes les lignes de la suggestion.
+  const lettre = prochaineLettreLibre.value;
+  for (const l of lignes) lettres[l.id] = lettre;
 }
 
 const { lettrer, delettrer, lettrerAutomatiquement } = useMutationsLettrage(entrepriseId);
 
-// V7 : lettre au choix (A, B… AA) ; vide = lettre automatique (aperçu en grisé).
-const lettreChoisie = ref("");
-const { data: prochaineLettre } = useProchaineLettre(
-  entrepriseId,
-  computed(() => (pretAAfficher.value ? compteId.value : null)),
-);
-function normaliserLettre(): void {
-  lettreChoisie.value = lettreChoisie.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3);
-}
+
 const erreurLettrage = ref<string | null>(null);
 // V7 : confirmation affichée après un lettrage réussi, avec la lettre attribuée.
 const messageLettrage = ref<string | null>(null);
@@ -166,16 +226,23 @@ const messageLettrage = ref<string | null>(null);
 async function soumettreLettrage(): Promise<void> {
   erreurLettrage.value = null;
   messageLettrage.value = null;
-  try {
-    const r = await lettrer.mutateAsync({
-      ligne_ecriture_ids: Array.from(selection),
-      code_lettrage: lettreChoisie.value || undefined,
-    });
-    lettreChoisie.value = "";
-    messageLettrage.value = `Lettrage ${r.code_lettrage} enregistré : total débit = total crédit.`;
-    selection.clear();
-  } catch (e) {
-    erreurLettrage.value = messageErreur(e);
+  const aValider = [...groupesValides.value]; // instantané : la liste se recharge après chaque lettrage
+  const faits: string[] = [];
+  for (const g of aValider) {
+    try {
+      const r = await lettrer.mutateAsync({
+        ligne_ecriture_ids: g.lignes.map((l) => l.id),
+        code_lettrage: g.lettre,
+      });
+      faits.push(r.code_lettrage);
+      for (const l of g.lignes) delete lettres[l.id];
+    } catch (e) {
+      erreurLettrage.value = `Lettre ${g.lettre} : ${messageErreur(e)}`;
+      break;
+    }
+  }
+  if (faits.length > 0) {
+    messageLettrage.value = `Lettrage ${faits.join(", ")} enregistré${faits.length > 1 ? "s" : ""} : total débit = total crédit.`;
   }
 }
 
@@ -320,8 +387,8 @@ async function delettrerGroupe(code: string): Promise<void> {
         <div v-if="propositions.length > 0" class="space-y-2 rounded-lg border border-border bg-surface p-4">
           <h2 class="text-sm font-semibold text-text">Suggestions de rapprochement</h2>
           <p class="text-xs text-text-muted">
-            Ces regroupements se soldent déjà à zéro — vérifie-les puis clique pour préremplir la
-            sélection ci-dessous (la validation reste manuelle).
+            Ces regroupements se soldent déjà à zéro — clique sur « Sélectionner » pour leur attribuer une
+            lettre libre ; la validation reste manuelle (bouton « Lettrer »).
           </p>
           <ul class="divide-y divide-border text-sm">
             <li
@@ -348,7 +415,7 @@ async function delettrerGroupe(code: string): Promise<void> {
           <table class="w-full text-sm">
             <thead class="bg-surface-muted text-left text-xs font-medium uppercase text-text-muted">
               <tr>
-                <th class="px-3 py-2"></th>
+                <th class="px-3 py-2">Lettre</th>
                 <th class="px-3 py-2">Date</th>
                 <th class="px-3 py-2">Journal</th>
                 <th class="px-3 py-2">N°</th>
@@ -366,12 +433,19 @@ async function delettrerGroupe(code: string): Promise<void> {
               <tr
                 v-for="l in lignesNonLettrees"
                 :key="l.id"
-                class="cursor-pointer hover:bg-surface-muted"
-                :class="{ 'bg-primary/5': selection.has(l.id) }"
-                @click="basculerSelection(l)"
+                class="hover:bg-surface-muted"
+                :class="{ 'bg-primary/5': !!lettres[l.id] }"
               >
                 <td class="px-3 py-2">
-                  <input type="checkbox" :checked="selection.has(l.id)" @click.stop="basculerSelection(l)" />
+                  <input
+                    :value="lettres[l.id] ?? ''"
+                    maxlength="3"
+                    placeholder="—"
+                    :disabled="!aPermission('lettrage.creer')"
+                    :aria-label="`Lettre de la ligne ${l.numero ?? ''}`"
+                    class="w-14 rounded-md border border-border px-2 py-1 text-center text-sm font-medium uppercase text-text"
+                    @input="saisirLettre(l, ($event.target as HTMLInputElement).value)"
+                  />
                 </td>
                 <td class="px-3 py-2 text-text">{{ l.date_ecriture }}</td>
                 <td class="px-3 py-2 text-text">{{ l.code_journal ?? "—" }}</td>
@@ -385,37 +459,41 @@ async function delettrerGroupe(code: string): Promise<void> {
           </table>
         </div>
 
-        <div
-          v-if="aPermission('lettrage.creer')"
-          class="flex items-center justify-between rounded-lg border border-border bg-surface p-4"
-        >
-          <div class="text-sm">
-            <span class="text-text-muted">{{ lignesSelectionnees.length }} ligne(s) sélectionnée(s) — solde : </span>
-            <span :class="equilibre ? 'text-success' : 'text-danger'">{{ formaterMontant(solde) }}</span>
-            <p v-if="lignesSelectionnees.length >= 2 && !plusieursJournaux" class="mt-1 text-danger">
-              Il faut des lignes d'au moins deux journaux différents.
-            </p>
-            <p v-if="erreurLettrage" class="mt-1 text-danger">{{ erreurLettrage }}</p>
-            <p v-if="messageLettrage" class="mt-1 text-success">{{ messageLettrage }}</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <label class="text-sm text-text-muted" for="lettre-choisie">Lettre</label>
-            <input
-              id="lettre-choisie"
-              v-model="lettreChoisie"
-              maxlength="3"
-              :placeholder="prochaineLettre ? `Auto : ${prochaineLettre}` : 'Auto'"
-              class="w-24 rounded-md border border-border px-2 py-1.5 text-center text-sm uppercase text-text"
-              @input="normaliserLettre"
-            />
-          <button
-            type="button"
-            :disabled="!peutLettrer || lettrer.isPending.value"
-            class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-40"
-            @click="soumettreLettrage"
-          >
-            Lettrer
-          </button>
+        <div v-if="aPermission('lettrage.creer')" class="space-y-3 rounded-lg border border-border bg-surface p-4">
+          <p v-if="groupesSaisis.length === 0" class="text-sm text-text-muted">
+            Saisissez une lettre dans la colonne « Lettre » (ex. {{ prochaineLettreLibre }}) sur les lignes à rapprocher :
+            les lignes qui portent la même lettre doivent s'équilibrer (total débit = total crédit).
+          </p>
+          <ul v-else class="space-y-1 text-sm">
+            <li v-for="g in groupesSaisis" :key="g.lettre" class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <strong class="w-10 text-text">{{ g.lettre }}</strong>
+              <span class="text-text-muted">
+                {{ g.lignes.length }} ligne(s) — débit {{ formaterMontant(g.debit) }} · crédit {{ formaterMontant(g.credit) }}
+              </span>
+              <span :class="g.valide ? 'text-success' : 'text-danger'">
+                {{ g.valide ? "Équilibré — prêt à lettrer" : raisonGroupe(g) }}
+              </span>
+            </li>
+          </ul>
+          <p v-if="erreurLettrage" class="text-sm text-danger">{{ erreurLettrage }}</p>
+          <p v-if="messageLettrage" class="text-sm text-success">{{ messageLettrage }}</p>
+          <div class="flex justify-end gap-2">
+            <button
+              v-if="groupesSaisis.length > 0"
+              type="button"
+              class="rounded-md border border-border px-3 py-1.5 text-sm text-text hover:bg-surface-muted"
+              @click="viderLettres"
+            >
+              Effacer les lettres
+            </button>
+            <button
+              type="button"
+              :disabled="groupesValides.length === 0 || lettrer.isPending.value"
+              class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-40"
+              @click="soumettreLettrage"
+            >
+              Lettrer<template v-if="groupesValides.length > 0"> ({{ groupesValides.length }})</template>
+            </button>
           </div>
         </div>
       </div>
