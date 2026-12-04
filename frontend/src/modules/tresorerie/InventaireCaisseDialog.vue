@@ -118,7 +118,7 @@ const champ =
 <template>
   <Teleport to="body">
     <div v-if="ouvert" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @click.self="fermer">
-      <div class="max-h-[90vh] w-full max-w-3xl space-y-4 overflow-y-auto rounded-lg bg-surface p-5 shadow-xl">
+      <div class="max-h-[90vh] w-full max-w-4xl space-y-4 overflow-y-auto rounded-lg bg-surface p-5 shadow-xl">
         <div class="flex items-start justify-between gap-3">
           <div>
             <h2 class="text-base font-semibold text-text">Inventaire de caisse</h2>
@@ -143,16 +143,16 @@ const champ =
         </div>
         <p v-if="erreurTheorique" class="text-sm text-danger">{{ messageErreur(erreurTheorique) }}</p>
 
-        <div class="grid gap-4 sm:grid-cols-2">
+        <div class="grid gap-6 md:grid-cols-2">
           <div v-for="groupe in [{ titre: 'Billets', nature: 'billet' as const }, { titre: 'Pièces', nature: 'piece' as const }]" :key="groupe.nature">
             <p class="mb-1 text-xs font-semibold uppercase tracking-wide text-text-muted">{{ groupe.titre }}</p>
             <div class="space-y-1">
               <div
                 v-for="c in lignesCoupures.filter((x) => x.nature === groupe.nature)"
                 :key="cle(c.nature, c.valeur)"
-                class="grid grid-cols-[5rem_1fr_6rem] items-center gap-2 text-sm"
+                class="grid grid-cols-[5.5rem_minmax(0,1fr)_6rem] items-center gap-3 text-sm"
               >
-                <span class="tabular-nums text-text">{{ formaterMontant(c.valeur) }} F</span>
+                <span class="whitespace-nowrap tabular-nums text-text">{{ formaterMontant(c.valeur) }} F</span>
                 <input
                   v-model.number="quantites[cle(c.nature, c.valeur)]"
                   type="number"
@@ -160,8 +160,9 @@ const champ =
                   step="1"
                   placeholder="0"
                   :class="champ"
+                  class="w-full min-w-0"
                 />
-                <span class="text-right tabular-nums text-text-muted">
+                <span class="whitespace-nowrap text-right tabular-nums text-text-muted">
                   {{ formaterMontant(c.valeur * Math.max(0, Math.floor(quantites[cle(c.nature, c.valeur)] ?? 0))) || "0" }}
                 </span>
               </div>
