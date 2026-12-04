@@ -43,6 +43,7 @@ app = FastAPI(
     docs_url="/docs" if not settings.is_production else None,
     redoc_url="/redoc" if not settings.is_production else None,
     openapi_url="/openapi.json" if not settings.is_production else None,
+    telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 
 app.add_middleware(
