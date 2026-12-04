@@ -53,9 +53,31 @@ export function useTiers(entrepriseId: Ref<string | null | undefined>, tiersId: 
   });
 }
 
+/** V7 : aperçu du code attribué automatiquement (racine à 3 chiffres + prochain
+ * numéro libre) pour le compte de regroupement choisi. */
+export function useProchainCode(
+  entrepriseId: Ref<string | null | undefined>,
+  compteId: Ref<string>,
+  role: Ref<string>,
+) {
+  return useQuery({
+    queryKey: computed(() => ["tiers-prochain-code", entrepriseId.value, compteId.value, role.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<{ code: string }>(cheminTiers(entrepriseId, "/prochain-code"), {
+        params: { compte_id: compteId.value, role: role.value },
+      });
+      return data.code;
+    },
+    enabled: () => !!entrepriseId.value && !!compteId.value && (role.value === "client" || role.value === "fournisseur"),
+  });
+}
+
 export function useMutationsTiers(entrepriseId: Ref<string | null | undefined>) {
   const queryClient = useQueryClient();
-  const invalider = () => queryClient.invalidateQueries({ queryKey: ["tiers"] });
+  const invalider = () => {
+    queryClient.invalidateQueries({ queryKey: ["tiers"] });
+    queryClient.invalidateQueries({ queryKey: ["tiers-prochain-code"] });
+  };
   // Clé partielle volontaire : invalidateQueries fait un matching par
   // préfixe, donc ["tiers-detail"] seul suffit à invalider toutes les
   // fiches en cache (peu nombreuses, pas besoin de cibler plus finement).

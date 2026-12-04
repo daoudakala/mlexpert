@@ -6,12 +6,15 @@ désactivation et `annuler` pour la réactivation (comme `exercice`/`periode`).
 
 import uuid
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import ContexteEntreprise, exiger_permission
 from app.core.database import get_db
 from app.modules.tiers.schemas import (
+    ProchainCodeLecture,
     TiersComptesCollectifs,
     TiersCreation,
     TiersLecture,
@@ -63,6 +66,19 @@ def lister_tiers(
         fournisseur_seulement=fournisseur_seulement,
     )
     return [TiersLecture.model_validate(t) for t in tiers]
+
+
+# V7 : déclarée AVANT `/{tiers_id}` pour que « prochain-code » ne soit pas lu comme un id.
+@router.get("/prochain-code", response_model=ProchainCodeLecture)
+def prochain_code(
+    compte_id: uuid.UUID,
+    role: Literal["client", "fournisseur"],
+    contexte: ContexteEntreprise = Depends(exiger_permission("tiers.creer")),
+    db: Session = Depends(get_db),
+) -> ProchainCodeLecture:
+    """Aperçu du code qui sera attribué automatiquement à un nouveau tiers."""
+    service = ServiceTiers(db, contexte.entreprise_id)
+    return ProchainCodeLecture(code=service.proposer_prochain_code(compte_id, role))
 
 
 @router.get("/{tiers_id}", response_model=TiersLecture)

@@ -29,7 +29,7 @@ import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
 import BaseFormulaire from "@/core/ui/BaseFormulaire.vue";
 import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
-import { useMutationsTiers, useTiers } from "./api";
+import { useMutationsTiers, useProchainCode, useTiers } from "./api";
 
 const route = useRoute();
 const router = useRouter();
@@ -77,20 +77,14 @@ function choisirRole(role: Role): void {
   formulaire.compte_id = "";
 }
 
-// Création : le code se préremplit avec la racine du compte choisi (ex. 411),
-// tant que la personne n'a pas saisi autre chose que l'ancienne racine.
-watch(
-  () => formulaire.compte_id,
-  (id, ancienId) => {
-    if (enEdition.value) return;
-    const nouveau = comptesProposes.value.find((c) => c.id === id);
-    if (!nouveau) return;
-    const ancien = (comptes.value ?? []).find((c) => c.id === ancienId);
-    if (formulaire.code === "" || (ancien && formulaire.code === radical(ancien.numero))) {
-      formulaire.code = radical(nouveau.numero);
-    }
-  },
+const { data: prochainCode } = useProchainCode(
+  entrepriseId,
+  computed(() => (enEdition.value ? "" : formulaire.compte_id)),
+  computed(() => formulaire.role),
 );
+
+// V7 : le code est laissé vide par défaut → numérotation automatique côté serveur
+// (ex. 411001, 411002…). On peut aussi saisir un code (numéro ou abréviation).
 
 watch(
   tiersExistant,
@@ -121,14 +115,15 @@ function erreurComptesRegroupement(): string | null {
   return null;
 }
 
-// V7 : code = racine à 3 chiffres + numéro séquentiel (chiffres uniquement).
+// V7 : code = racine à 3 chiffres + numéro séquentiel ou abréviation (lettres/chiffres).
 function erreurCode(): string | null {
   const compte = comptesProposes.value.find((c) => c.id === formulaire.compte_id);
   if (!compte) return null;
   const racine = radical(compte.numero);
   const code = formulaire.code.trim();
-  if (!code.startsWith(racine) || code.length <= racine.length || !/^\d+$/.test(code)) {
-    return `Le code doit être la racine ${racine} suivie du numéro du tiers, en chiffres (ex. ${racine}001).`;
+  if (code === "") return null; // numérotation automatique
+  if (!code.startsWith(racine) || !/^[A-Za-z0-9]+$/.test(code.slice(racine.length))) {
+    return `Le code doit être la racine ${racine} suivie du numéro ou de l'abréviation du tiers, sans espace (ex. ${racine}001 ou ${racine}ITC).`;
   }
   return null;
 }
@@ -225,15 +220,17 @@ async function confirmerDesactivation(): Promise<void> {
       @annuler="router.push({ name: 'tiers.liste' })"
     >
       <div v-if="!enEdition">
-        <label class="mb-1 block text-sm font-medium text-text">Code</label>
+        <label class="mb-1 block text-sm font-medium text-text">Code (facultatif)</label>
         <input
           v-model="formulaire.code"
-          required
           maxlength="30"
-          inputmode="numeric"
-          placeholder="ex. 411001"
+          :placeholder="prochainCode ? `Automatique : ${prochainCode}` : 'Automatique (ex. 411001)'"
           class="w-full rounded-md border border-border px-3 py-2 text-text"
         />
+        <p class="mt-1 text-xs text-text-muted">
+          Laissez vide : le prochain numéro libre est attribué<template v-if="prochainCode"> (<strong>{{ prochainCode }}</strong>)</template><template v-else> (racine à 3 chiffres + numéro, ex. 411001)</template>.
+          Vous pouvez aussi saisir votre propre code (ex. 411ITC).
+        </p>
       </div>
 
       <div>
@@ -279,7 +276,7 @@ async function confirmerDesactivation(): Promise<void> {
             d'abord le compte {{ formulaire.role === "client" ? "411" : "401" }}.
           </p>
           <p class="text-xs text-text-muted">
-            Un tiers est client OU fournisseur. Son code se compose de la racine à 3 chiffres du compte choisi suivie de son numéro séquentiel (ex. 411001).
+            Un tiers est client OU fournisseur. Son code se compose de la racine à 3 chiffres du compte choisi suivie d'un numéro séquentiel ou d'une abréviation (ex. 411001, 411ITC).
           </p>
         </div>
       </fieldset>
@@ -314,7 +311,7 @@ async function confirmerDesactivation(): Promise<void> {
             d'abord le compte {{ formulaire.role === "client" ? "411" : "401" }}.
           </p>
           <p class="text-xs text-text-muted">
-            Un tiers est client OU fournisseur. Son code se compose de la racine à 3 chiffres du compte choisi suivie de son numéro séquentiel (ex. 411001).
+            Un tiers est client OU fournisseur. Son code se compose de la racine à 3 chiffres du compte choisi suivie d'un numéro séquentiel ou d'une abréviation (ex. 411001, 411ITC).
           </p>
         </div>
         <p v-if="erreurComptes" class="text-sm text-danger">{{ erreurComptes }}</p>

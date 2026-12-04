@@ -20,6 +20,7 @@ saisie.
 import uuid
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import Conflit, RessourceIntrouvable, ValidationMetier
@@ -42,7 +43,7 @@ class ServiceTiers:
         self,
         *,
         auteur_id: uuid.UUID,
-        code: str,
+        code: str | None,
         raison_sociale: str,
         nif: str | None = None,
         rccm: str | None = None,
@@ -56,15 +57,20 @@ class ServiceTiers:
         confirmer_malgre_doublon: bool = False,
     ) -> Tiers:
         self._verifier_client_xor_fournisseur(compte_collectif_client_id, compte_collectif_fournisseur_id)
-        code = code.strip()
-
-        if self.tiers.obtenir_par_code(code) is not None:
-            raise Conflit(f"Le tiers {code} existe déjà pour cette entreprise.")
 
         if compte_collectif_client_id is not None:
             compte = self._valider_compte_collectif(compte_collectif_client_id, "client")
         else:
             compte = self._valider_compte_collectif(compte_collectif_fournisseur_id, "fournisseur")
+
+        # V7 : code vide = numérotation automatique (racine à 3 chiffres + prochain
+        # numéro séquentiel). Un code saisi (numéro ou abréviation) reste accepté.
+        code = (code or "").strip()
+        if not code:
+            code = self._prochain_code(compte)
+
+        if self.tiers.obtenir_par_code(code) is not None:
+            raise Conflit(f"Le tiers {code} existe déjà pour cette entreprise.")
         self._verifier_racine_code(code, compte)
 
         if nif and not confirmer_malgre_doublon:
@@ -259,23 +265,58 @@ class ServiceTiers:
                 "Un tiers est client OU fournisseur, pas les deux : crée deux fiches si besoin."
             )
 
+    def proposer_prochain_code(self, compte_id: uuid.UUID, role: str) -> str:
+        """Aperçu (lecture seule) du code qui serait attribué automatiquement :
+        ne modifie rien, contrairement à `_valider_compte_collectif`."""
+        compte = self.comptes.obtenir(compte_id)
+        if compte is None:
+            raise RessourceIntrouvable("Compte collectif introuvable.")
+        prefixe = "41" if role == "client" else "40"
+        if not compte.numero.startswith(prefixe):
+            raise ValidationMetier(
+                f"Le compte {compte.numero} ne peut pas servir de compte de regroupement {prefixe}x."
+            )
+        return self._prochain_code(compte)
+
+    def _prochain_code(self, compte) -> str:
+        """V7 : prochain code libre sous la racine à 3 chiffres du compte de
+        regroupement (411001, 411002…). Seuls les codes dont le suffixe est un
+        numéro comptent : les abréviations (411ITC) et les anciens codes à
+        4 chiffres de racine n'influencent pas la séquence."""
+        racine = compte.numero[:3]
+        codes = self.db.scalars(
+            select(Tiers.code).where(
+                Tiers.entreprise_id == self.entreprise_id,
+                Tiers.code.like(f"{racine}%"),
+            )
+        ).all()
+        plus_grand = 0
+        for c in codes:
+            suffixe = c[len(racine):]
+            if suffixe.isdigit() and len(suffixe) <= 6:
+                plus_grand = max(plus_grand, int(suffixe))
+        return f"{racine}{plus_grand + 1:03d}"
+
     @staticmethod
     def _verifier_racine_code(code: str, compte) -> None:
         """V7 : la racine du code du tiers comporte 3 chiffres (client 411,
         fournisseur 401) et correspond aux 3 premiers chiffres du compte de
         regroupement, même si ce compte a 6 chiffres (« 411100 » → « 411 »).
         Le code se compose de cette racine suivie du numéro séquentiel du tiers
-        (ex. 411001)."""
+        (ex. 411001) ou d'une abréviation alphanumérique (ex. 411ITC), comme
+        dans les données existantes."""
         racine = compte.numero[:3]
         if not code.startswith(racine):
             raise ValidationMetier(
                 f"Le code du tiers « {code} » doit commencer par la racine à 3 chiffres de son "
                 f"compte de regroupement ({racine}, compte {compte.numero}) — ex. {racine}001."
             )
-        if len(code) <= len(racine) or not code[len(racine):].isdigit():
+        suffixe = code[len(racine):]
+        if not suffixe or not suffixe.isalnum():
             raise ValidationMetier(
-                f"Le code du tiers « {code} » doit être composé de la racine {racine} suivie du "
-                f"numéro séquentiel du tiers (chiffres uniquement) — ex. {racine}001."
+                f"Le code du tiers « {code} » doit être composé de la racine {racine} suivie "
+                f"d'un numéro séquentiel ou d'une abréviation du tiers (lettres et chiffres, "
+                f"sans espace) — ex. {racine}001 ou {racine}ITC."
             )
 
     def _valider_compte_collectif(self, compte_id: uuid.UUID, role: str):

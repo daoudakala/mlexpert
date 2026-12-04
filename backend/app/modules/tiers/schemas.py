@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TiersCreation(BaseModel):
-    code: str = Field(min_length=1, max_length=30)
+    # V7 : vide ou absent = numérotation automatique (racine à 3 chiffres + numéro
+    # séquentiel, voir `ServiceTiers._prochain_code`).
+    code: str | None = Field(default=None, max_length=30)
     raison_sociale: str = Field(min_length=2, max_length=255)
     nif: str | None = Field(default=None, max_length=50)
     rccm: str | None = Field(default=None, max_length=50)
@@ -28,6 +30,12 @@ class TiersCreation(BaseModel):
         if self.compte_collectif_client_id is None and self.compte_collectif_fournisseur_id is None:
             raise ValueError("Un tiers doit être client, fournisseur, ou les deux.")
         return self
+
+
+class ProchainCodeLecture(BaseModel):
+    """Aperçu du prochain code automatique d'un tiers (lecture seule)."""
+
+    code: str
 
 
 class TiersMiseAJour(BaseModel):
