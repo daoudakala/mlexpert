@@ -15,6 +15,7 @@
  *
  * V6 : client OU fournisseur (aucun rôle présélectionné) ; le code commence par la
  * racine du compte de regroupement (préremplie à la sélection du compte).
+ * V7 : racine à 3 chiffres suivie du numéro séquentiel du tiers (ex. 411001).
  *
  * En édition, `code` n'est pas modifiable (identifiant stable) et les
  * comptes de regroupement s'enregistrent via leur propre bloc (route PUT
@@ -63,8 +64,10 @@ const comptesProposes = computed(() => {
     .sort((a, b) => a.numero.localeCompare(b.numero));
 });
 
+// V7 : la racine du code comporte toujours 3 chiffres (411 client, 401 fournisseur),
+// même si le compte de regroupement en a 6 (411100 → 411).
 function radical(numero: string): string {
-  return numero.replace(/0+$/, "") || numero;
+  return numero.slice(0, 3);
 }
 
 // Changer de rôle invalide le compte choisi (autre famille 41x / 40x).
@@ -118,6 +121,18 @@ function erreurComptesRegroupement(): string | null {
   return null;
 }
 
+// V7 : code = racine à 3 chiffres + numéro séquentiel (chiffres uniquement).
+function erreurCode(): string | null {
+  const compte = comptesProposes.value.find((c) => c.id === formulaire.compte_id);
+  if (!compte) return null;
+  const racine = radical(compte.numero);
+  const code = formulaire.code.trim();
+  if (!code.startsWith(racine) || code.length <= racine.length || !/^\d+$/.test(code)) {
+    return `Le code doit être la racine ${racine} suivie du numéro du tiers, en chiffres (ex. ${racine}001).`;
+  }
+  return null;
+}
+
 function comptesChoisis() {
   return {
     compte_collectif_client_id: formulaire.role === "client" ? formulaire.compte_id : null,
@@ -134,7 +149,7 @@ async function soumettre(): Promise<void> {
   erreur.value = null;
 
   if (!enEdition.value) {
-    const probleme = erreurComptesRegroupement();
+    const probleme = erreurComptesRegroupement() ?? erreurCode();
     if (probleme) {
       erreur.value = probleme;
       return;
@@ -215,6 +230,8 @@ async function confirmerDesactivation(): Promise<void> {
           v-model="formulaire.code"
           required
           maxlength="30"
+          inputmode="numeric"
+          placeholder="ex. 411001"
           class="w-full rounded-md border border-border px-3 py-2 text-text"
         />
       </div>
@@ -262,7 +279,7 @@ async function confirmerDesactivation(): Promise<void> {
             d'abord le compte {{ formulaire.role === "client" ? "411" : "401" }}.
           </p>
           <p class="text-xs text-text-muted">
-            Un tiers est client OU fournisseur. Son code doit commencer par la racine du compte choisi (ex. 411001).
+            Un tiers est client OU fournisseur. Son code se compose de la racine à 3 chiffres du compte choisi suivie de son numéro séquentiel (ex. 411001).
           </p>
         </div>
       </fieldset>
@@ -297,7 +314,7 @@ async function confirmerDesactivation(): Promise<void> {
             d'abord le compte {{ formulaire.role === "client" ? "411" : "401" }}.
           </p>
           <p class="text-xs text-text-muted">
-            Un tiers est client OU fournisseur. Son code doit commencer par la racine du compte choisi (ex. 411001).
+            Un tiers est client OU fournisseur. Son code se compose de la racine à 3 chiffres du compte choisi suivie de son numéro séquentiel (ex. 411001).
           </p>
         </div>
         <p v-if="erreurComptes" class="text-sm text-danger">{{ erreurComptes }}</p>

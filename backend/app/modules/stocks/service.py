@@ -90,6 +90,8 @@ class MouvementEntreeCreation:
     reference: str | None = None
     libelle: str | None = None
     tiers_id: uuid.UUID | None = None
+    # V7 : exercice actif choisi à l'écran ; la date doit y rester.
+    exercice_id: uuid.UUID | None = None
 
 
 @dataclass
@@ -100,6 +102,7 @@ class MouvementSortieCreation:
     reference: str | None = None
     libelle: str | None = None
     tiers_id: uuid.UUID | None = None
+    exercice_id: uuid.UUID | None = None
 
 
 class ServiceStocks:
@@ -313,8 +316,17 @@ class ServiceStocks:
     # --- Mouvements ----------------------------------------------------------
 
     def creer_mouvement_entree(
-        self, donnees: MouvementEntreeCreation, *, auteur_id: uuid.UUID, comptabiliser: bool = True
+        self,
+        donnees: MouvementEntreeCreation,
+        *,
+        auteur_id: uuid.UUID,
+        comptabiliser: bool = True,
+        cout_total_force: Decimal | None = None,
     ) -> MouvementStock:
+        """`cout_total_force` : utilisé seulement par l'extourne d'une sortie, pour
+        que la valeur remise en stock soit EXACTEMENT celle que l'écriture
+        d'extourne a remise au grand livre (sans écart d'arrondi)."""
+        self._verifier_date_operation(donnees.date_mouvement, donnees.exercice_id)
         article = self._obtenir_article_ou_lever(donnees.article_id)
         if not article.actif:
             raise ValidationMetier("Impossible d'enregistrer un mouvement sur un article désactivé.")
@@ -328,6 +340,8 @@ class ServiceStocks:
         quantite = donnees.quantite.quantize(QUANTIZE_QUANTITE, rounding=ROUND_HALF_UP)
         cout_unitaire = donnees.cout_unitaire.quantize(QUANTIZE_COUT_UNITAIRE, rounding=ROUND_HALF_UP)
         cout_total = (quantite * cout_unitaire).quantize(QUANTIZE_MONTANT, rounding=ROUND_HALF_UP)
+        if cout_total_force is not None:
+            cout_total = cout_total_force.quantize(QUANTIZE_MONTANT, rounding=ROUND_HALF_UP)
 
         mouvement = MouvementStock(
             article_id=article.id,
@@ -383,6 +397,7 @@ class ServiceStocks:
     def creer_mouvement_sortie(
         self, donnees: MouvementSortieCreation, *, auteur_id: uuid.UUID, comptabiliser: bool = True
     ) -> MouvementStock:
+        self._verifier_date_operation(donnees.date_mouvement, donnees.exercice_id)
         article = self._obtenir_article_ou_lever(donnees.article_id)
         if not article.actif:
             raise ValidationMetier("Impossible d'enregistrer un mouvement sur un article désactivé.")
@@ -544,6 +559,34 @@ class ServiceStocks:
 
     # --- Inventaires physiques ------------------------------------------------
 
+    def _etat_a_la_date(self, article: Article, date_limite: date) -> tuple[Decimal, Decimal]:
+        """(quantité, valeur) de l'article à la date, d'après les mouvements."""
+        return self.mouvements.totaux_par_article(date_limite).get(article.id, (ZERO, ZERO))
+
+    def apercu_inventaire(self, exercice_id: uuid.UUID, date_inventaire: date) -> list[dict]:
+        """Base de la saisie de l'inventaire : pour chaque article actif, le stock
+        THÉORIQUE à la date (quantité, coût unitaire moyen, valeur). La saisie
+        des quantités comptées et le calcul des écarts se font à l'écran ; le
+        résultat définitif vient de `creer_inventaire_lot`."""
+        self._verifier_date_operation(date_inventaire, exercice_id)
+        totaux = self.mouvements.totaux_par_article(date_inventaire)
+        lignes = []
+        for a in self.articles.lister(actifs_seulement=True):
+            quantite, valeur = totaux.get(a.id, (ZERO, ZERO))
+            cout = (valeur / quantite).quantize(QUANTIZE_COUT_UNITAIRE, rounding=ROUND_HALF_UP) if quantite > 0 else ZERO
+            lignes.append(
+                {
+                    "article_id": a.id,
+                    "code": a.code,
+                    "libelle": a.libelle,
+                    "unite": a.unite,
+                    "quantite_theorique": quantite,
+                    "cout_unitaire": cout,
+                    "valeur_theorique": valeur,
+                }
+            )
+        return sorted(lignes, key=lambda x: x["code"])
+
     def creer_inventaire_physique(
         self,
         *,
@@ -555,43 +598,27 @@ class ServiceStocks:
         compte_contrepartie_id: uuid.UUID | None,
         auteur_id: uuid.UUID,
     ) -> InventairePhysique:
-        """Constate l'écart entre le stock théorique (tenu par les
-        mouvements) et un comptage physique, et le corrige si besoin —
-        voir la note de tête de fichier de `models.py`.
+        """Constate l'écart entre le stock théorique à la date (tenu par les
+        mouvements) et le comptage physique, et le régularise.
 
-        `quantite_theorique` est un instantané de `article.quantite_en_stock`
-        à l'instant du comptage : un inventaire physique ne recalcule rien
-        rétroactivement, il constate l'écart tel qu'il se présente ce
-        jour-là.
-
-        Si l'écart est nul, aucun mouvement n'est créé (`journal_id`/
-        `compte_contrepartie_id` peuvent être omis). Sinon :
-        - surplus (écart > 0) → un mouvement d'ENTRÉE de `ecart` unités, au
-          coût unitaire moyen courant de l'article (`valeur_stock` /
-          `quantite_en_stock`) pour ne pas fausser le CMUP par une
-          valorisation arbitraire ;
-        - manquant (écart < 0) → un mouvement de SORTIE de `abs(ecart)`
-          unités — le coût est calculé par `creer_mouvement_sortie` selon
-          la méthode de l'article, exactement comme une sortie normale.
-
-        Dans les deux cas, l'écriture est générée dans la foulée via
-        `generer_ecriture_mouvement`, avec le compte de contrepartie fourni
-        par l'appelant (typiquement un compte de charge classe 6 pour un
-        manquant — perte sur stock —, ou de produit classe 7 pour un
-        surplus) : ce module ne distingue pas marchandises achetées
-        (variation classe 6) de produits fabriqués (variation classe 7), le
-        choix du bon compte reste à l'utilisateur, comme pour toute
-        génération d'écriture de mouvement (voir la note de
-        `generer_ecriture_mouvement`)."""
+        Écart nul : rien à faire. Sinon :
+        - surplus (écart > 0) → mouvement d'ENTRÉE au coût moyen du stock à la
+          date (pour ne pas fausser la valorisation) ;
+        - manquant (écart < 0) → mouvement de SORTIE, valorisé selon la méthode
+          de l'article, comme une sortie normale.
+        L'écriture de régularisation est générée et VALIDÉE dans la foulée.
+        Sans journal ni compte fournis, on prend le journal d'OD et le compte
+        de variation de la catégorie de l'article, comme pour tout mouvement."""
         article = self._obtenir_article_ou_lever(article_id)
         exercice = self.exercices.obtenir(exercice_id)
         if exercice is None:
             raise RessourceIntrouvable("Exercice introuvable.")
         if exercice.statut != StatutExercice.OUVERT.value:
             raise ValidationMetier("Impossible d'enregistrer un inventaire sur un exercice clôturé.")
+        self._verifier_date_operation(date_inventaire, exercice_id)
 
         quantite_physique = quantite_physique.quantize(QUANTIZE_QUANTITE, rounding=ROUND_HALF_UP)
-        quantite_theorique = article.quantite_en_stock
+        quantite_theorique, valeur_theorique = self._etat_a_la_date(article, date_inventaire)
         ecart = (quantite_physique - quantite_theorique).quantize(QUANTIZE_QUANTITE, rounding=ROUND_HALF_UP)
 
         inventaire = InventairePhysique(
@@ -608,17 +635,21 @@ class ServiceStocks:
         mouvement: MouvementStock | None = None
         if ecart != 0:
             if journal_id is None or compte_contrepartie_id is None:
-                raise ValidationMetier(
-                    "Un journal et un compte de contrepartie sont requis dès lors que "
-                    "l'inventaire fait apparaître un écart."
-                )
+                journal_defaut = self._journal_stock()
+                categorie = self.categories.obtenir(article.categorie_id) if article.categorie_id else None
+                if journal_defaut is None or categorie is None or categorie.compte_variation_id is None:
+                    raise ValidationMetier(
+                        f"Écart sur '{article.code}' : impossible de régulariser sans compte. Rattachez "
+                        "l'article à une catégorie avec compte de variation (et créez un journal d'OD), "
+                        "ou précisez le journal et le compte de contrepartie."
+                    )
+                journal_id = journal_id or journal_defaut.id
+                compte_contrepartie_id = compte_contrepartie_id or categorie.compte_variation_id
             if ecart > 0:
                 cout_unitaire_ajustement = (
-                    (article.valeur_stock / article.quantite_en_stock).quantize(
-                        QUANTIZE_COUT_UNITAIRE, rounding=ROUND_HALF_UP
-                    )
-                    if article.quantite_en_stock > 0
-                    else Decimal("0")
+                    (valeur_theorique / quantite_theorique).quantize(QUANTIZE_COUT_UNITAIRE, rounding=ROUND_HALF_UP)
+                    if quantite_theorique > 0
+                    else (article.cout_unitaire_moyen or ZERO)
                 )
                 mouvement = self.creer_mouvement_entree(
                     MouvementEntreeCreation(
@@ -627,6 +658,7 @@ class ServiceStocks:
                         quantite=ecart,
                         cout_unitaire=cout_unitaire_ajustement,
                         libelle=f"Ajustement d'inventaire (surplus) - {article.code}",
+                        exercice_id=exercice_id,
                     ),
                     auteur_id=auteur_id,
                     comptabiliser=False,
@@ -638,16 +670,21 @@ class ServiceStocks:
                         date_mouvement=date_inventaire,
                         quantite=abs(ecart),
                         libelle=f"Ajustement d'inventaire (manquant) - {article.code}",
+                        exercice_id=exercice_id,
                     ),
                     auteur_id=auteur_id,
                     comptabiliser=False,
                 )
-            self.generer_ecriture_mouvement(
-                mouvement.id,
-                journal_id=journal_id,
-                compte_contrepartie_id=compte_contrepartie_id,
-                auteur_id=auteur_id,
-            )
+            if mouvement.cout_total > 0:
+                ecriture = self.generer_ecriture_mouvement(
+                    mouvement.id,
+                    journal_id=journal_id,
+                    compte_contrepartie_id=compte_contrepartie_id,
+                    auteur_id=auteur_id,
+                )
+                # L'écriture de régularisation est validée tout de suite : le stock
+                # ne doit jamais bouger sans que la comptabilité suive.
+                ServiceComptabilite(self.db, self.entreprise_id).valider_ecriture(ecriture.id, auteur_id=auteur_id)
             inventaire.mouvement_ajustement_id = mouvement.id
             self.db.flush()
 
@@ -666,6 +703,48 @@ class ServiceStocks:
         )
         return inventaire
 
+    def creer_inventaire_lot(
+        self,
+        *,
+        exercice_id: uuid.UUID,
+        date_inventaire: date,
+        lignes: list[tuple[uuid.UUID, Decimal]],
+        auteur_id: uuid.UUID,
+    ) -> list[InventairePhysique]:
+        """Valide d'un coup les quantités comptées de plusieurs articles. Tout
+        ou rien : si une ligne est refusée, l'appelant ne valide pas la
+        transaction (aucun mouvement ni écriture ne subsiste)."""
+        if not lignes:
+            raise ValidationMetier("Saisissez au moins une quantité comptée.")
+        if len({a for a, _ in lignes}) != len(lignes):
+            raise ValidationMetier("Un même article ne peut être compté qu'une fois dans un inventaire.")
+        return [
+            self.creer_inventaire_physique(
+                article_id=article_id,
+                exercice_id=exercice_id,
+                date_inventaire=date_inventaire,
+                quantite_physique=quantite,
+                journal_id=None,
+                compte_contrepartie_id=None,
+                auteur_id=auteur_id,
+            )
+            for article_id, quantite in lignes
+        ]
+
+    def valeurs_ecart(self, inventaires: list[InventairePhysique]) -> dict[uuid.UUID, Decimal]:
+        """Écart EN VALEUR de chaque inventaire : + valeur du surplus, − valeur du
+        manquant (celle du mouvement d'ajustement, donc de l'écriture)."""
+        ids = [i.mouvement_ajustement_id for i in inventaires if i.mouvement_ajustement_id]
+        if not ids:
+            return {}
+        mouvements = {m.id: m for m in self.db.scalars(select(MouvementStock).where(MouvementStock.id.in_(ids))).all()}
+        resultat: dict[uuid.UUID, Decimal] = {}
+        for inv in inventaires:
+            m = mouvements.get(inv.mouvement_ajustement_id) if inv.mouvement_ajustement_id else None
+            if m is not None:
+                resultat[inv.id] = m.cout_total if m.type_mouvement == TypeMouvement.ENTREE.value else -m.cout_total
+        return resultat
+
     def obtenir_inventaire_physique(self, inventaire_id: uuid.UUID) -> InventairePhysique:
         inventaire = self.inventaires.obtenir(inventaire_id)
         if inventaire is None:
@@ -677,6 +756,140 @@ class ServiceStocks:
     ) -> list[InventairePhysique]:
         return self.inventaires.lister(article_id=article_id, exercice_id=exercice_id)
     # --- Aides internes ------------------------------------------------------
+
+    # --- Contrôles de date (V7) -------------------------------------------------
+
+    def _verifier_date_operation(self, date_operation: date, exercice_id: uuid.UUID | None) -> None:
+        """La date d'une opération de stock doit rester dans l'exercice actif
+        (celui choisi à l'écran) ; à défaut d'exercice transmis, dans un exercice
+        existant. Évite d'enregistrer une opération sur un mauvais exercice."""
+        if exercice_id is not None:
+            exercice = self._exercice_ou_lever(exercice_id)
+            if not exercice.date_debut <= date_operation <= exercice.date_fin:
+                raise ValidationMetier(
+                    f"La date {date_operation.strftime('%d/%m/%Y')} est hors de l'exercice actif "
+                    f"({exercice.date_debut.strftime('%d/%m/%Y')} → {exercice.date_fin.strftime('%d/%m/%Y')}). "
+                    "Choisissez une date comprise dans cet exercice."
+                )
+        elif self.exercices.obtenir_pour_date(date_operation) is None:
+            raise ValidationMetier(
+                f"Aucun exercice ne couvre la date {date_operation.strftime('%d/%m/%Y')}."
+            )
+
+    # --- Extourne d'une écriture de stock (V7) -------------------------------------
+
+    def repercuter_extourne(self, extourne: Ecriture, *, auteur_id: uuid.UUID) -> None:
+        """Appelé quand une écriture d'EXTOURNE est validée : si l'écriture
+        extournée est celle d'un mouvement de stock, on passe le mouvement
+        inverse (entrée pour une sortie extournée, sortie pour une entrée
+        extournée), valorisé EXACTEMENT comme l'écriture, et lié à l'écriture
+        d'extourne. Ainsi quantités et valeurs suivent la comptabilité. Sans
+        mouvement lié, ne fait rien. Refuse (donc bloque la validation) si le
+        stock ne permet pas l'annulation."""
+        if extourne.ecriture_extournee_id is None:
+            return
+        deja = self.db.scalars(
+            select(MouvementStock.id).where(
+                MouvementStock.entreprise_id == self.entreprise_id, MouvementStock.ecriture_id == extourne.id
+            )
+        ).first()
+        if deja is not None:
+            return
+        origines = self.db.scalars(
+            select(MouvementStock).where(
+                MouvementStock.entreprise_id == self.entreprise_id,
+                MouvementStock.ecriture_id == extourne.ecriture_extournee_id,
+            )
+        ).all()
+        for origine in origines:
+            self._contre_passer_mouvement(origine, extourne, auteur_id=auteur_id)
+
+    def _contre_passer_mouvement(self, origine: MouvementStock, extourne: Ecriture, *, auteur_id: uuid.UUID) -> None:
+        article = self._obtenir_article_ou_lever(origine.article_id)
+        libelle = f"Extourne - {'sortie' if origine.type_mouvement == TypeMouvement.SORTIE.value else 'entrée'} de stock {article.code}"
+        if origine.type_mouvement == TypeMouvement.SORTIE.value:
+            inverse = self.creer_mouvement_entree(
+                MouvementEntreeCreation(
+                    article_id=article.id,
+                    date_mouvement=extourne.date_ecriture,
+                    quantite=origine.quantite,
+                    cout_unitaire=origine.cout_unitaire,
+                    libelle=libelle,
+                ),
+                auteur_id=auteur_id,
+                comptabiliser=False,
+                cout_total_force=origine.cout_total,
+            )
+        else:
+            inverse = self._retirer_entree(origine, article, extourne, libelle, auteur_id=auteur_id)
+        inverse.ecriture_id = extourne.id
+        self.db.flush()
+
+    def _retirer_entree(
+        self, origine: MouvementStock, article: Article, extourne: Ecriture, libelle: str, *, auteur_id: uuid.UUID
+    ) -> MouvementStock:
+        """Annule une entrée : sortie de la même quantité et de la même valeur."""
+        quantite, cout_total = origine.quantite, origine.cout_total
+        disponible_a_la_date = self.mouvements.totaux_par_article(extourne.date_ecriture).get(article.id, (ZERO, ZERO))[0]
+        if quantite > min(article.quantite_en_stock, disponible_a_la_date):
+            raise ValidationMetier(
+                f"Extourne impossible : l'entrée de {quantite:f} {article.unite} de '{article.libelle}' ne peut plus "
+                "être annulée, une partie de ces unités a déjà été sortie."
+            )
+        if cout_total > article.valeur_stock:
+            raise ValidationMetier(
+                f"Extourne impossible : la valeur du stock de '{article.libelle}' est inférieure à celle de l'entrée."
+            )
+        lot = None
+        if article.methode_valorisation == MethodeValorisation.FIFO.value:
+            lot = self.db.scalars(
+                select(LotEntreeStock).where(LotEntreeStock.mouvement_entree_id == origine.id)
+            ).first()
+            if lot is None or lot.quantite_restante < quantite:
+                raise ValidationMetier(
+                    f"Extourne impossible : le lot de cette entrée sur '{article.libelle}' a déjà été consommé en tout ou partie."
+                )
+        inverse = MouvementStock(
+            article_id=article.id,
+            type_mouvement=TypeMouvement.SORTIE.value,
+            date_mouvement=extourne.date_ecriture,
+            quantite=quantite,
+            cout_unitaire=origine.cout_unitaire,
+            cout_total=cout_total,
+            libelle=libelle,
+        )
+        self.mouvements.ajouter(inverse)
+        self.db.flush()
+        if lot is not None:
+            lot.quantite_restante -= quantite
+            self.lignes_consommation.ajouter(
+                LigneConsommationLot(
+                    mouvement_sortie_id=inverse.id,
+                    lot_id=lot.id,
+                    quantite_consommee=quantite,
+                    cout_unitaire=lot.cout_unitaire,
+                )
+            )
+        article.quantite_en_stock -= quantite
+        article.valeur_stock -= cout_total
+        if article.methode_valorisation != MethodeValorisation.FIFO.value:
+            article.cout_unitaire_moyen = (
+                (article.valeur_stock / article.quantite_en_stock).quantize(QUANTIZE_COUT_UNITAIRE, rounding=ROUND_HALF_UP)
+                if article.quantite_en_stock > 0
+                else ZERO
+            )
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="stocks",
+            type_action=TypeAction.CREER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="MouvementStock",
+            objet_id=inverse.id,
+            description=f"{libelle} : {quantite} {article.unite}.",
+            valeurs_apres={"quantite": str(quantite), "cout_total": str(cout_total)},
+        )
+        return inverse
 
     # --- Comptabilisation automatique ------------------------------------------
 
@@ -771,7 +984,7 @@ class ServiceStocks:
             quantite, valeur, cout = a.quantite_en_stock, a.valeur_stock, a.cout_unitaire_moyen
             if totaux is not None:
                 quantite, valeur = totaux.get(a.id, (ZERO, ZERO))
-                cout = (valeur / quantite).quantize(QUANTIZE_COUT_UNITAIRE) if quantite > 0 else ZERO
+                cout = (valeur / quantite).quantize(QUANTIZE_COUT_UNITAIRE, rounding=ROUND_HALF_UP) if quantite > 0 else ZERO
             resultat.append(
                 (
                     a,
@@ -815,8 +1028,8 @@ class ServiceStocks:
                 )
             )
             solde = sum((d - c for d, c in self.db.execute(requete).all()), ZERO)
-            valeur = valeur.quantize(QUANTIZE_MONTANT)
-            solde = Decimal(solde).quantize(QUANTIZE_MONTANT)
+            valeur = valeur.quantize(QUANTIZE_MONTANT, rounding=ROUND_HALF_UP)
+            solde = Decimal(solde).quantize(QUANTIZE_MONTANT, rounding=ROUND_HALF_UP)
             total_module += valeur
             total_compta += solde
             if valeur != solde:

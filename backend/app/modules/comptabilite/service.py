@@ -737,9 +737,7 @@ class ServiceComptabilite:
         changer, supprimer le compte (jamais utilisé) puis le recréer."""
         compte = self._obtenir_extension_ou_lever(compte_id)
         if self.comptes_utilises([compte.id]):
-            raise ValidationMetier(
-                f"Le compte {compte.numero} porte déjà des écritures : il ne peut plus être modifié."
-            )
+            raise ValidationMetier("Ce compte comporte des écritures et ne peut être modifié")
         nouveau_lettrable = compte.lettrable if lettrable is None else lettrable
         nouveau_collectif = compte.est_collectif if est_collectif is None else est_collectif
         _valider_coherence_collectif(est_collectif=nouveau_collectif, lettrable=nouveau_lettrable)
@@ -805,10 +803,7 @@ class ServiceComptabilite:
             )
         )
         if nb_lignes:
-            raise ValidationMetier(
-                f"Le compte {compte.numero} est utilisé dans {nb_lignes} ligne(s) d'écriture : "
-                "il ne peut pas être supprimé. Désactivez-le plutôt."
-            )
+            raise ValidationMetier("Ce compte comporte des écritures et ne peut être supprimé")
         if _compter(select(func.count(Compte.id)).where(Compte.compte_parent_id == compte.id)):
             raise ValidationMetier(
                 f"Le compte {compte.numero} possède des sous-comptes : supprimez-les d'abord."
@@ -1936,6 +1931,12 @@ class ServiceComptabilite:
             valeurs_avant={"statut": StatutEcriture.BROUILLON.value},
             valeurs_apres={"statut": StatutEcriture.VALIDEE.value, "numero": numero},
         )
+        # V7 : une extourne validée d'une écriture de stock remet aussi le STOCK à
+        # jour (mouvement inverse). Import local : pas de dépendance au chargement.
+        if ecriture.ecriture_extournee_id is not None:
+            from app.modules.stocks.service import ServiceStocks
+
+            ServiceStocks(self.db, self.entreprise_id).repercuter_extourne(ecriture, auteur_id=auteur_id)
         return ecriture
 
     def dupliquer_ecriture(

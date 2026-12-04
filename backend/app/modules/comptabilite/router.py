@@ -1030,6 +1030,7 @@ def annuler_lettrage(
     db: Session = Depends(get_db),
 ) -> None:
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    service.delettrer(donnees.code_lettrage, auteur_id=contexte.utilisateur_id)
+    service.delettrer(
+        donnees.code_lettrage, auteur_id=contexte.utilisateur_id, compte_id=donnees.compte_id
+    )
     db.commit()
-    #Nouvelle modification

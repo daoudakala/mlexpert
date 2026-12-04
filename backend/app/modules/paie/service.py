@@ -742,6 +742,9 @@ class ServicePaie:
         parts: Decimal = Decimal("1"),
         primes: list[dict] | None = None,
         parametres: dict | None = None,
+        mode: str = "net",
+        salaire_base_brut: Decimal = Decimal("0"),
+        anciennete_annees: int = 0,
     ) -> tuple[dict, moteur.ParametresCalcul]:
         """Calcule le bulletin SANS rien enregistrer (aperçu en direct).
         `parametres` permet de calculer avec des valeurs en cours d'édition,
@@ -761,12 +764,16 @@ class ServicePaie:
                         valeur=Decimal(str(pr.get("valeur", 0))),
                         en_pourcent=bool(pr.get("en_pourcent", False)),
                         imposable=bool(pr.get("imposable", True)),
+                        selon_anciennete=bool(pr.get("selon_anciennete", False)),
                     )
                     for pr in (primes or [])
                 ],
                 prime=prime,
                 gratification=gratification,
                 parts=parts,
+                mode=mode,
+                salaire_base_brut=salaire_base_brut,
+                anciennete_annees=anciennete_annees,
             )
         except ValueError as e:
             raise ValidationMetier(str(e)) from e
@@ -786,6 +793,9 @@ class ServicePaie:
         parts: Decimal = Decimal("1"),
         primes: list[dict] | None = None,
         parametres: dict | None = None,
+        mode: str = "net",
+        salaire_base_brut: Decimal = Decimal("0"),
+        anciennete_annees: int = 0,
         auteur_id: uuid.UUID,
     ) -> BulletinPaie:
         """Enregistre en brouillon un bulletin issu du calcul automatique :
@@ -812,6 +822,9 @@ class ServicePaie:
             parts=parts,
             primes=primes,
             parametres=parametres,
+            mode=mode,
+            salaire_base_brut=salaire_base_brut,
+            anciennete_annees=anciennete_annees,
         )
 
         montants: dict[str, Decimal] = {
@@ -858,6 +871,9 @@ class ServicePaie:
                 {
                     "parametres": p.en_dict(),
                     "saisie": {
+                        "mode": mode,
+                        "salaire_base_brut": salaire_base_brut,
+                        "anciennete_annees": anciennete_annees,
                         "net_a_payer": net_a_payer,
                         "indemnite_transport": indemnite_transport,
                         "primes": primes or [],

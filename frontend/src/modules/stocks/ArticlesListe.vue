@@ -238,14 +238,23 @@ function dateCourte(iso: string): string {
           Quantités, valeurs et statuts sont calculés à partir des mouvements — jamais saisis.
         </p>
       </div>
-      <button
-        v-if="aPermission('article.creer')"
-        type="button"
-        class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
-        @click="articleOuvert = !articleOuvert"
-      >
-        Nouvel article
-      </button>
+      <div class="flex gap-2">
+        <router-link
+          v-if="aPermission('inventaire_physique.creer')"
+          :to="{ name: 'stocks.inventaire' }"
+          class="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text hover:bg-surface-muted"
+        >
+          Inventaire physique
+        </router-link>
+        <button
+          v-if="aPermission('article.creer')"
+          type="button"
+          class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
+          @click="articleOuvert = !articleOuvert"
+        >
+          Nouvel article
+        </button>
+      </div>
     </div>
 
     <!-- Alerte de cohérence stock / comptabilité -->

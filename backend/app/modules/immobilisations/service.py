@@ -80,7 +80,8 @@ def _mois_periode(debut: date, fin: date) -> int:
     la convention SYSCOHADA du mois de 30 jours — voir la note de tête de
     fichier. Toujours compris entre 1 et 12."""
     jours = (fin - debut).days + 1
-    mois = round(jours / 30)
+    # Demi supérieur (pas le round() de Python, qui arrondit 2,5 à 2 : arrondi bancaire).
+    mois = (2 * jours + 30) // 60
     return max(1, min(12, mois))
 
 

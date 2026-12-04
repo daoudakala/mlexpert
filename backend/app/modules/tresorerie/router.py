@@ -34,7 +34,7 @@ from app.modules.tresorerie.schemas import (
     ReleveMiseAJour,
 )
 from app.modules.tresorerie.service import LigneReleveSaisie, ServiceTresorerie
-
+from app.modules.tresorerie.router_caisse import router as router_caisse
 router = APIRouter(prefix="/tresorerie", tags=["Trésorerie"])
 
 
@@ -345,3 +345,6 @@ def annuler_rapprochement(
     service = ServiceTresorerie(db, contexte.entreprise_id)
     service.annuler_rapprochement(donnees.code_lettrage, auteur_id=contexte.utilisateur_id)
     db.commit()
+
+    
+router.include_router(router_caisse)

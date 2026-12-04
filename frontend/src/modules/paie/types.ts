@@ -145,10 +145,18 @@ export interface PrimeSaisie {
   valeur: number;
   en_pourcent: boolean;
   imposable: boolean;
+  // V7, prime d'ancienneté : taux calculé à partir des années d'ancienneté.
+  selon_anciennete?: boolean;
 }
 
+export type ModeCalculPaie = "net" | "brut";
+
 export interface SimulationBulletinDemande {
+  // V7 : « net » = net convenu hors primes ; « brut » = salaire de base saisi.
+  mode: ModeCalculPaie;
   net_a_payer: number;
+  salaire_base_brut: number;
+  anciennete_annees: number;
   indemnite_transport: number;
   primes: PrimeSaisie[];
   parts: number;
@@ -177,6 +185,10 @@ export interface CalculBulletin {
   brut_imposable: string;
   net_a_payer: string;
   net_cible: string;
+  // V7 : net convenu (hors primes) obtenu, et hausse du net due aux primes.
+  mode: ModeCalculPaie;
+  net_convenu: string;
+  hausse_primes: string;
   // V6 : net obtenu − net souhaité (« 0 » si exact).
   ecart: string;
   total_gains: string;

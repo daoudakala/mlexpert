@@ -11,6 +11,8 @@ le service.
 """
 
 import uuid
+from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
@@ -26,6 +28,8 @@ from app.modules.stocks.schemas import (
     CategorieArticleLecture,
     ControleCoherenceStock,
     GenerationEcritureMouvementDemande,
+    InventaireLigneApercu,
+    InventaireLotCreation,
     InventairePhysiqueCreation,
     InventairePhysiqueLecture,
     LigneConsommationLotLecture,
@@ -238,6 +242,7 @@ def creer_mouvement_entree(
             reference=donnees.reference,
             libelle=donnees.libelle,
             tiers_id=donnees.tiers_id,
+            exercice_id=donnees.exercice_id,
         ),
         auteur_id=contexte.utilisateur_id,
     )
@@ -265,6 +270,7 @@ def creer_mouvement_sortie(
             reference=donnees.reference,
             libelle=donnees.libelle,
             tiers_id=donnees.tiers_id,
+            exercice_id=donnees.exercice_id,
         ),
         auteur_id=contexte.utilisateur_id,
     )
@@ -345,6 +351,59 @@ def generer_ecriture_mouvement(
 # --- Inventaires physiques -------------------------------------------------------
 
 
+def _lectures_inventaires(service: ServiceStocks, inventaires: list) -> list[InventairePhysiqueLecture]:
+    valeurs = service.valeurs_ecart(inventaires)
+    lectures = []
+    for inv in inventaires:
+        lecture = InventairePhysiqueLecture.model_validate(inv)
+        lecture.valeur_ecart = valeurs.get(inv.id, Decimal("0"))
+        lectures.append(lecture)
+    return lectures
+
+
+# Déclarées AVANT « /inventaires-physiques/{inventaire_id} » : sinon « apercu »
+# et « lot » seraient lus comme un identifiant.
+@router.get(
+    "/entreprises/{entreprise_id}/inventaires-physiques/apercu",
+    response_model=list[InventaireLigneApercu],
+)
+def apercu_inventaire(
+    entreprise_id: uuid.UUID,
+    exercice_id: uuid.UUID,
+    date_inventaire: date,
+    contexte: ContexteEntreprise = Depends(exiger_permission("inventaire_physique.consulter")),
+    db: Session = Depends(get_db),
+) -> list[InventaireLigneApercu]:
+    """Stock théorique de chaque article à la date : base de la saisie des quantités comptées."""
+    service = ServiceStocks(db, contexte.entreprise_id)
+    return [InventaireLigneApercu.model_validate(l) for l in service.apercu_inventaire(exercice_id, date_inventaire)]
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/inventaires-physiques/lot",
+    response_model=list[InventairePhysiqueLecture],
+    status_code=status.HTTP_201_CREATED,
+)
+def creer_inventaire_lot(
+    entreprise_id: uuid.UUID,
+    donnees: InventaireLotCreation,
+    contexte: ContexteEntreprise = Depends(exiger_permission("inventaire_physique.creer")),
+    db: Session = Depends(get_db),
+) -> list[InventairePhysiqueLecture]:
+    """Valide l'inventaire : écarts constatés, mouvements d'ajustement et écritures
+    de régularisation validées, en une seule transaction (tout ou rien)."""
+    service = ServiceStocks(db, contexte.entreprise_id)
+    inventaires = service.creer_inventaire_lot(
+        exercice_id=donnees.exercice_id,
+        date_inventaire=donnees.date_inventaire,
+        lignes=[(l.article_id, l.quantite_physique) for l in donnees.lignes],
+        auteur_id=contexte.utilisateur_id,
+    )
+    resultat = _lectures_inventaires(service, inventaires)
+    db.commit()
+    return resultat
+
+
 @router.post(
     "/entreprises/{entreprise_id}/inventaires-physiques",
     response_model=InventairePhysiqueLecture,
@@ -366,8 +425,9 @@ def creer_inventaire_physique(
         compte_contrepartie_id=donnees.compte_contrepartie_id,
         auteur_id=contexte.utilisateur_id,
     )
+    resultat = _lectures_inventaires(service, [inventaire])[0]
     db.commit()
-    return InventairePhysiqueLecture.model_validate(inventaire)
+    return resultat
 
 
 @router.get(
@@ -382,10 +442,9 @@ def lister_inventaires_physiques(
     db: Session = Depends(get_db),
 ) -> list[InventairePhysiqueLecture]:
     service = ServiceStocks(db, contexte.entreprise_id)
-    return [
-        InventairePhysiqueLecture.model_validate(i)
-        for i in service.lister_inventaires_physiques(article_id=article_id, exercice_id=exercice_id)
-    ]
+    return _lectures_inventaires(
+        service, service.lister_inventaires_physiques(article_id=article_id, exercice_id=exercice_id)
+    )
 
 
 @router.get(
@@ -399,4 +458,4 @@ def lire_inventaire_physique(
     db: Session = Depends(get_db),
 ) -> InventairePhysiqueLecture:
     service = ServiceStocks(db, contexte.entreprise_id)
-    return InventairePhysiqueLecture.model_validate(service.obtenir_inventaire_physique(inventaire_id))
+    return _lectures_inventaires(service, [service.obtenir_inventaire_physique(inventaire_id)])[0]

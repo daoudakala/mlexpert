@@ -14,6 +14,7 @@ import BoutonAction from "@/core/ui/BoutonAction.vue";
 import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import { formaterMontant } from "@/core/ui/formatage";
 import StatutBadge from "@/core/ui/StatutBadge.vue";
+import InventaireCaisseDialog from "./InventaireCaisseDialog.vue";
 import { useListeComptesBancaires, useMutationsComptesBancaires } from "./api";
 import type { CompteBancaireResume } from "./types";
 
@@ -33,6 +34,14 @@ const { desactiver, reactiver, modifier } = useMutationsComptesBancaires(entrepr
 
 const erreurAction = ref<string | null>(null);
 
+// --- V7 : inventaire de caisse ------------------------------------------------
+const inventaireOuvert = ref(false);
+const caisseInventoriee = ref<CompteBancaireResume | null>(null);
+function ouvrirInventaire(c: CompteBancaireResume): void {
+  caisseInventoriee.value = c;
+  inventaireOuvert.value = true;
+}
+
 const lignes = computed(() => {
   const q = recherche.value.trim().toLowerCase();
   const liste = comptes.value ?? [];
@@ -50,20 +59,6 @@ const soldeTotal = computed(() =>
   (comptes.value ?? []).filter((c) => c.actif).reduce((s, c) => s + Number(c.solde_actuel), 0),
 );
 const nombreActifs = computed(() => (comptes.value ?? []).filter((c) => c.actif).length);
-const dernierRapprochement = computed(() => {
-  const dates = (comptes.value ?? [])
-    .map((c) => c.dernier_rapprochement)
-    .filter((d): d is string => !!d)
-    .sort();
-  return dates.length ? dates[dates.length - 1] : null;
-});
-
-function dateAffichee(iso: string | null): string {
-  if (!iso) return "—";
-  const [a, m, j] = iso.split("-");
-  return `${j}/${m}/${a}`;
-}
-
 const colonnes: ColonneTable<CompteBancaireResume>[] = [
   { cle: "libelle", libelle: "Libellé" },
   { cle: "banque", libelle: "Banque" },
@@ -150,16 +145,9 @@ const champ =
           Les comptes de banque (52) et de caisse (57) du plan comptable apparaissent ici automatiquement.
         </p>
       </div>
-      <router-link
-        v-if="aPermission('compte_bancaire.creer')"
-        :to="{ name: 'tresorerie.compte-bancaire.nouveau' }"
-        class="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
-      >
-        Nouveau compte bancaire
-      </router-link>
     </div>
 
-    <div class="grid gap-3 sm:grid-cols-3">
+    <div class="grid gap-3 sm:grid-cols-2">
       <div class="rounded-lg border border-border bg-surface p-4">
         <p class="text-xs text-text-muted">Solde total (exercice sélectionné)</p>
         <p
@@ -172,10 +160,6 @@ const champ =
       <div class="rounded-lg border border-border bg-surface p-4">
         <p class="text-xs text-text-muted">Comptes actifs</p>
         <p class="mt-1 text-2xl font-semibold tabular-nums text-text">{{ nombreActifs }}</p>
-      </div>
-      <div class="rounded-lg border border-border bg-surface p-4">
-        <p class="text-xs text-text-muted">Dernier rapprochement</p>
-        <p class="mt-1 text-2xl font-semibold tabular-nums text-text">{{ dateAffichee(dernierRapprochement) }}</p>
       </div>
     </div>
 
@@ -222,6 +206,13 @@ const champ =
       <template #cell-actif="{ ligne }">
         <div class="flex flex-wrap items-center gap-1.5">
           <StatutBadge :libelle="ligne.actif ? 'Actif' : 'Désactivé'" :tonalite="ligne.actif ? 'succes' : 'neutre'" />
+          <BoutonAction
+            v-if="ligne.type_compte === 'caisse' && ligne.actif && aPermission('compte_bancaire.creer')"
+            variante="primaire"
+            @click="ouvrirInventaire(ligne)"
+          >
+            Inventaire de caisse
+          </BoutonAction>
           <BoutonAction v-if="aPermission('compte_bancaire.creer')" icone="modifier" @click="ouvrirEdition(ligne)">
             Modifier
           </BoutonAction>
@@ -244,6 +235,14 @@ const champ =
         </div>
       </template>
     </BaseDataTable>
+
+    <InventaireCaisseDialog
+      v-if="caisseInventoriee"
+      v-model:ouvert="inventaireOuvert"
+      :entreprise-id="entrepriseId"
+      :compte-comptable-id="caisseInventoriee.compte_comptable_id"
+      :libelle-compte="`${caisseInventoriee.libelle} · ${caisseInventoriee.numero_compte_comptable ?? ''}`"
+    />
 
     <ConfirmDialog
       v-model:ouvert="confirmationOuverte"

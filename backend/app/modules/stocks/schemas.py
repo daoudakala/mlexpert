@@ -123,6 +123,8 @@ class MouvementEntreeCreation(BaseModel):
     reference: str | None = Field(default=None, max_length=100)
     libelle: str | None = Field(default=None, max_length=255)
     tiers_id: uuid.UUID | None = None
+    # V7 : exercice actif choisi à l'écran ; la date doit y rester.
+    exercice_id: uuid.UUID | None = None
 
 
 class MouvementSortieCreation(BaseModel):
@@ -132,6 +134,7 @@ class MouvementSortieCreation(BaseModel):
     reference: str | None = Field(default=None, max_length=100)
     libelle: str | None = Field(default=None, max_length=255)
     tiers_id: uuid.UUID | None = None
+    exercice_id: uuid.UUID | None = None
 
 
 class MouvementStockLecture(BaseModel):
@@ -200,5 +203,33 @@ class InventairePhysiqueLecture(BaseModel):
     quantite_theorique: Decimal
     quantite_physique: Decimal
     ecart: Decimal
+    # V7 : écart en valeur (+ surplus, − manquant), tiré du mouvement d'ajustement.
+    valeur_ecart: Decimal = Decimal("0")
     mouvement_ajustement_id: uuid.UUID | None
     cree_le: datetime
+
+
+class InventaireLigneApercu(BaseModel):
+    """Stock théorique d'un article à la date d'inventaire."""
+
+    article_id: uuid.UUID
+    code: str
+    libelle: str
+    unite: str
+    quantite_theorique: Decimal
+    cout_unitaire: Decimal
+    valeur_theorique: Decimal
+
+
+class InventaireLotLigne(BaseModel):
+    article_id: uuid.UUID
+    quantite_physique: Decimal = Field(ge=0)
+
+
+class InventaireLotCreation(BaseModel):
+    """Validation d'un inventaire physique : les quantités comptées de tous les
+    articles inventoriés, régularisées ensemble (tout ou rien)."""
+
+    exercice_id: uuid.UUID
+    date_inventaire: date
+    lignes: list[InventaireLotLigne] = Field(min_length=1, max_length=2000)

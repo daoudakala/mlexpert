@@ -261,14 +261,21 @@ class ServiceTiers:
 
     @staticmethod
     def _verifier_racine_code(code: str, compte) -> None:
-        """V6 : la racine du code du tiers (411…, 401…) doit être celle de son
-        compte de regroupement. La racine du compte est son numéro sans les
-        zéros de bourrage à droite (« 411000 » → « 411 »)."""
-        racine = compte.numero.rstrip("0") or compte.numero
+        """V7 : la racine du code du tiers comporte 3 chiffres (client 411,
+        fournisseur 401) et correspond aux 3 premiers chiffres du compte de
+        regroupement, même si ce compte a 6 chiffres (« 411100 » → « 411 »).
+        Le code se compose de cette racine suivie du numéro séquentiel du tiers
+        (ex. 411001)."""
+        racine = compte.numero[:3]
         if not code.startswith(racine):
             raise ValidationMetier(
-                f"Le code du tiers « {code} » doit commencer par la racine de son compte de "
-                f"regroupement ({racine}, compte {compte.numero}) — ex. {racine}001."
+                f"Le code du tiers « {code} » doit commencer par la racine à 3 chiffres de son "
+                f"compte de regroupement ({racine}, compte {compte.numero}) — ex. {racine}001."
+            )
+        if len(code) <= len(racine) or not code[len(racine):].isdigit():
+            raise ValidationMetier(
+                f"Le code du tiers « {code} » doit être composé de la racine {racine} suivie du "
+                f"numéro séquentiel du tiers (chiffres uniquement) — ex. {racine}001."
             )
 
     def _valider_compte_collectif(self, compte_id: uuid.UUID, role: str):

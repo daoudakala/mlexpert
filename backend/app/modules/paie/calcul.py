@@ -1,9 +1,13 @@
 """Moteur de calcul de la paie (Côte d'Ivoire) — fonctions pures, sans base
 de données, donc testables seules.
 
-V6 : le comptable saisit le NET À PAYER TOTAL voulu ; le moteur retrouve le
-salaire de base S qui le produit (calcul à l'envers), puis détaille le
-bulletin :
+V7 : deux modes de saisie.
+- « net » : le comptable saisit le NET CONVENU, HORS PRIMES ; le moteur retrouve
+  le salaire de base S qui le produit (calcul à l'envers, transport compris,
+  primes à zéro). Les primes s'ajoutent ensuite à S et font monter le net à
+  payer (« hausse due aux primes »).
+- « brut » : le comptable saisit le salaire de base ; le net en découle.
+Le bulletin est ensuite détaillé :
 
 - primes : jusqu'à 7 primes facultatives, chacune en F CFA ou en % du
   salaire de base (S × taux, arrondi au franc), imposable ou non ;
@@ -21,7 +25,7 @@ bulletin :
 - coût total employeur = B + transport exonéré + primes non imposables
   + charges employeur.
 
-Recherche de S : plus petit entier dont le net total atteint la cible, puis
+Recherche de S (mode net) : plus petit entier dont le net (sans primes) atteint la cible, puis
 comparaison avec S − 1 pour garder le plus proche ; l'écart éventuel est
 renvoyé (`ecart`, signé : net obtenu − net souhaité).
 
@@ -183,14 +187,32 @@ def impot_brut(base: Decimal, bareme: list[dict]) -> Decimal:
 # --- Primes facultatives (V6) -------------------------------------------------
 
 PRIMES_TYPES: dict[str, str] = {
-    "prime": "Prime",
-    "gratification": "Gratification",
+    "prime": "Prime et gratification",
+    "gratification": "Gratification",  # ancien code, conservé pour les bulletins déjà établis
     "anciennete": "Prime d'ancienneté",
     "salissure": "Prime de salissure",
     "tenue": "Prime de tenue",
     "heures_sup": "Heures supplémentaires",
     "autres": "Autres primes",
 }
+
+
+# Prime d'ancienneté « % selon ancienneté » (valeurs de départ du prototype, à
+# confirmer) : rien sous ANCIENNETE_MINI années complètes ; ensuite
+# ANCIENNETE_TAUX_DEPART % à ANCIENNETE_MINI ans, + ANCIENNETE_PAS % par année
+# en plus, jusqu'à ANCIENNETE_MAXI années.
+ANCIENNETE_MINI = 2
+ANCIENNETE_TAUX_DEPART = D("2")
+ANCIENNETE_PAS = D("1")
+ANCIENNETE_MAXI = 25
+
+
+def taux_anciennete(annees: int) -> Decimal:
+    """Taux (en %) de la prime d'ancienneté pour un nombre d'années complètes."""
+    n = int(annees)
+    if n < ANCIENNETE_MINI:
+        return D(0)
+    return ANCIENNETE_TAUX_DEPART + ANCIENNETE_PAS * (min(n, ANCIENNETE_MAXI) - ANCIENNETE_MINI)
 
 
 @dataclass
@@ -201,6 +223,8 @@ class PrimeEntree:
     valeur: Decimal = D(0)
     en_pourcent: bool = False
     imposable: bool = True
+    # Prime d'ancienneté seulement : le taux vient de l'ancienneté, pas de `valeur`.
+    selon_anciennete: bool = False
 
     @property
     def libelle(self) -> str:
@@ -305,15 +329,35 @@ def calculer(
     prime: Decimal = D(0),
     gratification: Decimal = D(0),
     parts: Decimal = D(1),
+    mode: str = "net",
+    salaire_base_brut: Decimal = D(0),
+    anciennete_annees: int = 0,
 ) -> dict:
     """Calcule le bulletin détaillé (lignes dans l'ordre du bulletin V6).
+    `mode` = « net » (net convenu hors primes → salaire de base) ou « brut »
+    (`salaire_base_brut` saisi → net).
     `prime` et `gratification` (montants en F, imposables) sont conservés pour
     l'ancien appelant ; la saisie V6 passe par `primes`."""
+    if mode not in ("net", "brut"):
+        raise ValueError("Mode de calcul inconnu : « net » ou « brut » attendu.")
     net_a_payer, indemnite_transport = D(net_a_payer), D(indemnite_transport)
-    if net_a_payer < 0 or indemnite_transport < 0:
+    salaire_base_brut = D(salaire_base_brut)
+    if net_a_payer < 0 or indemnite_transport < 0 or salaire_base_brut < 0:
         raise ValueError("Aucun montant négatif n'est accepté.")
     liste_primes = _normaliser_primes(primes, D(prime), D(gratification))
-    salaire_base, ecart = trouver_salaire_base(p, net_a_payer, indemnite_transport, parts, liste_primes)
+    for pr in liste_primes:
+        if pr.selon_anciennete:
+            if pr.code != "anciennete":
+                raise ValueError("« % selon ancienneté » ne s'applique qu'à la prime d'ancienneté.")
+            pr.en_pourcent = True
+            pr.valeur = taux_anciennete(anciennete_annees)
+    if mode == "brut":
+        salaire_base, ecart = arrondi(salaire_base_brut), D(0)
+        net_convenu = _evaluer(p, salaire_base, indemnite_transport, [], parts)["net"]
+    else:
+        # Le net convenu s'entend HORS primes : on cherche S sans primes.
+        salaire_base, ecart = trouver_salaire_base(p, net_a_payer, indemnite_transport, parts, [])
+        net_convenu = net_a_payer + ecart
     r = _evaluer(p, salaire_base, indemnite_transport, liste_primes, parts)
     bi = r["brut_imposable"]
 
@@ -389,7 +433,11 @@ def calculer(
         "salaire_base": arrondi(salaire_base),
         "brut_imposable": arrondi(bi),
         "net_a_payer": arrondi(r["net"]),
-        "net_cible": arrondi(net_a_payer),
+        "mode": mode,
+        # Net convenu (sans primes) réellement obtenu, et hausse due aux primes.
+        "net_convenu": arrondi(net_convenu),
+        "hausse_primes": arrondi(r["net"] - net_convenu),
+        "net_cible": arrondi(net_a_payer if mode == "net" else net_convenu),
         "ecart": arrondi(ecart),
         "total_gains": total_gains,
         "total_retenues": total_retenues,

@@ -25,7 +25,7 @@ import {
   useParametresPaie,
   useSimulerBulletin,
 } from "./api";
-import type { CalculBulletin, CodePrime, ParametresPaie, PrimeSaisie } from "./types";
+import type { CalculBulletin, CodePrime, ModeCalculPaie, ParametresPaie, PrimeSaisie } from "./types";
 
 const router = useRouter();
 const { contexteActif, aPermission } = useAuth();
@@ -74,37 +74,48 @@ function moisCourant(): string {
 const saisie = reactive({
   employe_id: "",
   mois: moisCourant(),
+  mode: "net" as ModeCalculPaie,
   net_a_payer: null as number | null,
+  salaire_base_brut: null as number | null,
+  anciennete_annees: 0,
   indemnite_transport: null as number | null,
   parts: 1,
 });
 
-// V6 : 7 primes facultatives, chacune en F CFA ou en % du salaire de base, avec
-// une case « imposable » cochée par défaut. Une prime à 0 n'apparaît pas sur le bulletin.
+// V7 : 6 primes facultatives, chacune en F CFA ou en % du salaire de base (la prime
+// d'ancienneté peut aussi être « % selon ancienneté »), avec une case « imposable »
+// cochée par défaut. Une prime à 0 n'apparaît pas sur le bulletin.
+type UnitePrime = "f" | "p" | "a";
 interface LignePrime {
   code: CodePrime;
   libelle: string;
   valeur: number | null;
-  en_pourcent: boolean;
+  unite: UnitePrime;
   imposable: boolean;
 }
 const primes = reactive<LignePrime[]>(
   (
     [
-      ["prime", "Prime"],
-      ["gratification", "Gratification"],
+      ["prime", "Prime et gratification"],
       ["anciennete", "Prime d'ancienneté"],
       ["salissure", "Prime de salissure"],
       ["tenue", "Prime de tenue"],
       ["heures_sup", "Heures supplémentaires"],
       ["autres", "Autres primes"],
     ] as [CodePrime, string][]
-  ).map(([code, libelle]) => ({ code, libelle, valeur: null, en_pourcent: false, imposable: true })),
+  ).map(([code, libelle]) => ({ code, libelle, valeur: null, unite: "f" as UnitePrime, imposable: true })),
 );
+const anciennetePourcentActif = computed(() => primes.some((p) => p.code === "anciennete" && p.unite === "a"));
 function primesSaisies(): PrimeSaisie[] {
   return primes
-    .filter((p) => (p.valeur ?? 0) > 0)
-    .map((p) => ({ code: p.code, valeur: p.valeur ?? 0, en_pourcent: p.en_pourcent, imposable: p.imposable }));
+    .filter((p) => (p.unite === "a" ? saisie.anciennete_annees > 0 : (p.valeur ?? 0) > 0))
+    .map((p) => ({
+      code: p.code,
+      valeur: p.unite === "a" ? 0 : (p.valeur ?? 0),
+      en_pourcent: p.unite !== "f",
+      imposable: p.imposable,
+      selon_anciennete: p.unite === "a",
+    }));
 }
 const nombresDeParts = [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 
@@ -196,7 +207,10 @@ let numeroRequete = 0;
 
 function donneesCalcul() {
   return {
-    net_a_payer: saisie.net_a_payer ?? 0,
+    mode: saisie.mode,
+    net_a_payer: saisie.mode === "net" ? (saisie.net_a_payer ?? 0) : 0,
+    salaire_base_brut: saisie.mode === "brut" ? (saisie.salaire_base_brut ?? 0) : 0,
+    anciennete_annees: saisie.anciennete_annees,
     indemnite_transport: saisie.indemnite_transport ?? 0,
     primes: primesSaisies(),
     parts: saisie.parts,
@@ -208,7 +222,7 @@ watch(
   () => [JSON.stringify(donneesCalcul()), parametres.value !== null] as const,
   () => {
     clearTimeout(minuteur);
-    if (!parametres.value || !saisie.net_a_payer) {
+    if (!parametres.value || !(saisie.mode === 'net' ? saisie.net_a_payer : saisie.salaire_base_brut)) {
       calcul.value = null;
       erreurCalcul.value = null;
       return;
@@ -287,11 +301,22 @@ function montant(v: string | null): string {
         <p v-if="!exercice" class="mt-1 text-xs text-danger">Aucun exercice ne couvre ce mois.</p>
       </div>
       <div>
-        <label class="mb-1 block text-xs font-medium text-text-muted">Net à payer souhaité (F CFA)</label>
+        <label class="mb-1 block text-xs font-medium text-text-muted">Mode de calcul</label>
+        <select v-model="saisie.mode" class="w-full rounded-md border border-border px-3 py-2 text-sm text-text">
+          <option value="net">À partir du net (net vers brut)</option>
+          <option value="brut">À partir du brut (brut vers net)</option>
+        </select>
+      </div>
+      <div v-if="saisie.mode === 'net'">
+        <label class="mb-1 block text-xs font-medium text-text-muted">Net convenu, hors primes (F CFA)</label>
         <MontantInput v-model="saisie.net_a_payer" />
         <p v-if="calcul && Number(calcul.ecart) !== 0" class="mt-1 text-xs text-warning">
           Écart de {{ formaterMontant(Math.abs(Number(calcul.ecart))) }} F avec le net demandé (arrondis).
         </p>
+      </div>
+      <div v-else>
+        <label class="mb-1 block text-xs font-medium text-text-muted">Salaire de base brut (F CFA)</label>
+        <MontantInput v-model="saisie.salaire_base_brut" />
       </div>
       <div>
         <label class="mb-1 block text-xs font-medium text-text-muted">Indemnité de transport (F CFA)</label>
@@ -305,15 +330,22 @@ function montant(v: string | null): string {
             <input v-model="p.imposable" type="checkbox" />
             imposable
           </label>
-          <MontantInput v-model="p.valeur" />
-          <select v-model="p.en_pourcent" class="rounded-md border border-border px-2 py-1.5 text-sm text-text">
-            <option :value="false">F CFA</option>
-            <option :value="true">% du salaire de base</option>
+          <MontantInput v-if="p.unite !== 'a'" v-model="p.valeur" />
+          <span v-else class="px-2 text-xs text-text-muted">taux calculé</span>
+          <select v-model="p.unite" class="rounded-md border border-border px-2 py-1.5 text-sm text-text">
+            <option value="f">F CFA</option>
+            <option value="p">% du salaire de base</option>
+            <option v-if="p.code === 'anciennete'" value="a">% selon ancienneté</option>
           </select>
         </div>
+        <div v-if="anciennetePourcentActif">
+          <label class="mb-1 block text-xs font-medium text-text-muted">Années d'ancienneté complètes</label>
+          <input v-model.number="saisie.anciennete_annees" type="number" min="0" max="60" step="1" class="w-full rounded-md border border-border px-3 py-2 text-sm text-text" />
+          <p class="mt-1 text-xs text-text-muted">Rien sous 2 ans ; 2 % à 2 ans, puis + 1 % par année, plafonné à 25 ans (à confirmer).</p>
+        </div>
         <p class="text-xs text-text-muted">
-          Le net saisi inclut les primes : le salaire de base est retrouvé pour que le net total corresponde.
-          Une prime décochée « imposable » s'ajoute au net sans impôt ni cotisation.
+          Les primes s'ajoutent au salaire de base et font monter le net à payer. Une prime décochée
+          « imposable » s'ajoute au net sans impôt ni cotisation.
         </p>
       </div>
       <div>
@@ -425,7 +457,7 @@ function montant(v: string | null): string {
       <p v-if="erreurLogo" class="text-xs text-danger">{{ erreurLogo }}</p>
       <p v-if="erreurCalcul" class="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">{{ erreurCalcul }}</p>
       <p v-else-if="!calcul" class="rounded-md bg-surface-muted px-3 py-6 text-center text-sm text-text-muted">
-        Saisissez le net à payer pour voir le bulletin se calculer.
+        Saisissez le net convenu (ou le salaire de base) pour voir le bulletin se calculer.
       </p>
 
       <template v-if="calcul">
@@ -467,6 +499,14 @@ function montant(v: string | null): string {
         </div>
 
         <div class="grid gap-3 sm:grid-cols-3">
+          <div class="rounded-lg bg-primary/10 p-4">
+            <p class="text-xs text-text-muted">Net convenu (sans primes)</p>
+            <p class="mt-1 text-xl font-semibold tabular-nums text-text">{{ formaterMontant(calcul.net_convenu) }} F</p>
+          </div>
+          <div class="rounded-lg bg-primary/10 p-4">
+            <p class="text-xs text-text-muted">Hausse due aux primes</p>
+            <p class="mt-1 text-xl font-semibold tabular-nums text-text">+ {{ formaterMontant(calcul.hausse_primes) }} F</p>
+          </div>
           <div class="rounded-lg bg-primary/10 p-4">
             <p class="text-xs text-text-muted">Brut imposable</p>
             <p class="mt-1 text-xl font-semibold tabular-nums text-text">{{ formaterMontant(calcul.brut_imposable) }} F</p>

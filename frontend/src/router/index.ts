@@ -206,6 +206,11 @@ const router = createRouter({
           component: () => import("@/modules/stocks/ArticleDetail.vue"),
           meta: { permission: "article.consulter" },
         },
+        { path: "stocks/inventaire", 
+          name: "stocks.inventaire", 
+          component: () => import("@/modules/stocks/InventairePhysiqueSaisie.vue"), 
+          meta: { permission: "inventaire_physique.creer" } 
+        },
         {
           path: "dashboards",
           name: "dashboards.reporting",

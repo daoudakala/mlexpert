@@ -78,6 +78,8 @@ export interface ArticleMiseAJour {
 }
 
 export interface MouvementEntreeCreation {
+  // V7 : exercice actif ; ajouté automatiquement par l'API (la date doit y rester).
+  exercice_id?: string | null;
   article_id: string;
   date_mouvement: string;
   quantite: string;
@@ -88,6 +90,7 @@ export interface MouvementEntreeCreation {
 }
 
 export interface MouvementSortieCreation {
+  exercice_id?: string | null;
   article_id: string;
   date_mouvement: string;
   quantite: string;
@@ -143,6 +146,26 @@ export interface InventairePhysique {
   quantite_theorique: string;
   quantite_physique: string;
   ecart: string;
+  // V7 : écart en valeur (+ surplus, − manquant).
+  valeur_ecart?: string;
   mouvement_ajustement_id: string | null;
   cree_le: string;
+}
+
+// --- V7 : inventaire physique en lot ----------------------------------------------
+
+export interface InventaireLigneApercu {
+  article_id: string;
+  code: string;
+  libelle: string;
+  unite: string;
+  quantite_theorique: string;
+  cout_unitaire: string;
+  valeur_theorique: string;
+}
+
+export interface InventaireLotCreation {
+  exercice_id: string;
+  date_inventaire: string;
+  lignes: { article_id: string; quantite_physique: string }[];
 }

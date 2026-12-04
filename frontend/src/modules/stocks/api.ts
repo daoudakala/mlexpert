@@ -9,6 +9,7 @@ import { computed, type Ref } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 
 import { apiClient } from "@/core/api/client";
+import { useExerciceActif } from "@/core/exercice/useExerciceActif";
 import type { EcritureLecture } from "@/modules/comptabilite/types";
 import type {
   Article,
@@ -19,6 +20,8 @@ import type {
   ControleCoherenceStock,
   GenerationEcritureMouvementDemande,
   InventairePhysique,
+  InventaireLigneApercu,
+  InventaireLotCreation,
   InventairePhysiqueCreation,
   LigneConsommationLot,
   MouvementEntreeCreation,
@@ -223,6 +226,9 @@ export function useMutationsArticles(entrepriseId: Ref<string | null | undefined
 
 export function useMutationsMouvements(entrepriseId: Ref<string | null | undefined>) {
   const queryClient = useQueryClient();
+  // V7 : chaque mouvement est rattaché à l'exercice ACTIF ; le backend refuse une
+  // date hors de cet exercice (message d'alerte affiché par le formulaire).
+  const { exerciceId } = useExerciceActif();
   const invalider = () => {
     queryClient.invalidateQueries({ queryKey: ["mouvements-stock"] });
     queryClient.invalidateQueries({ queryKey: ["article-detail"] });
@@ -234,7 +240,7 @@ export function useMutationsMouvements(entrepriseId: Ref<string | null | undefin
     mutationFn: async (donnees: MouvementEntreeCreation) => {
       const { data } = await apiClient.post<MouvementStock>(
         `${racine(entrepriseId)}/mouvements/entrees`,
-        donnees,
+        { ...donnees, exercice_id: donnees.exercice_id ?? exerciceId.value },
       );
       return data;
     },
@@ -245,7 +251,7 @@ export function useMutationsMouvements(entrepriseId: Ref<string | null | undefin
     mutationFn: async (donnees: MouvementSortieCreation) => {
       const { data } = await apiClient.post<MouvementStock>(
         `${racine(entrepriseId)}/mouvements/sorties`,
-        donnees,
+        { ...donnees, exercice_id: donnees.exercice_id ?? exerciceId.value },
       );
       return data;
     },
@@ -293,4 +299,50 @@ export function useMutationsInventairesPhysiques(entrepriseId: Ref<string | null
   });
 
   return { creer };
+}
+
+// --- V7 : inventaire physique en lot ----------------------------------------------
+
+export function useApercuInventaire(
+  entrepriseId: Ref<string | null | undefined>,
+  exerciceId: Ref<string | null | undefined>,
+  dateInventaire: Ref<string>,
+) {
+  return useQuery({
+    queryKey: computed(() => ["apercu-inventaire", entrepriseId.value, exerciceId.value, dateInventaire.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<InventaireLigneApercu[]>(
+        `${racine(entrepriseId)}/inventaires-physiques/apercu`,
+        { params: { exercice_id: exerciceId.value, date_inventaire: dateInventaire.value } },
+      );
+      return data;
+    },
+    enabled: () => !!entrepriseId.value && !!exerciceId.value && !!dateInventaire.value,
+    retry: false,
+  });
+}
+
+export function useCreerInventaireLot(entrepriseId: Ref<string | null | undefined>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (donnees: InventaireLotCreation) => {
+      const { data } = await apiClient.post<InventairePhysique[]>(
+        `${racine(entrepriseId)}/inventaires-physiques/lot`,
+        donnees,
+      );
+      return data;
+    },
+    onSuccess: () => {
+      for (const cle of [
+        "inventaires-physiques",
+        "apercu-inventaire",
+        "mouvements-stock",
+        "article-detail",
+        "articles",
+        "controle-coherence-stock",
+      ]) {
+        queryClient.invalidateQueries({ queryKey: [cle] });
+      }
+    },
+  });
 }

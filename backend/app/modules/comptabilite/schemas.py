@@ -301,6 +301,9 @@ class LettrageReponse(BaseModel):
 
 class DelettrageDemande(BaseModel):
     code_lettrage: str = Field(min_length=1, max_length=20)
+    # Une lettre n'est unique que PAR COMPTE : le compte lève l'ambiguïté quand
+    # la même lettre (A, B…) existe sur plusieurs comptes.
+    compte_id: uuid.UUID | None = None
 
 
 class EcritureCreation(BaseModel):

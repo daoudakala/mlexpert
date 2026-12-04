@@ -210,16 +210,25 @@ class PrimeSaisie(BaseModel):
     valeur: Decimal = Field(default=Decimal("0"), ge=0)
     en_pourcent: bool = False
     imposable: bool = True
+    # V7, prime d'ancienneté : « % selon ancienneté » (le taux vient des années).
+    selon_anciennete: bool = False
 
     @model_validator(mode="after")
     def verifier_taux(self) -> "PrimeSaisie":
+        if self.selon_anciennete and self.code != "anciennete":
+            raise ValueError("« % selon ancienneté » ne s'applique qu'à la prime d'ancienneté.")
         if self.en_pourcent and self.valeur > 100:
             raise ValueError("Un pourcentage ne peut pas dépasser 100.")
         return self
 
 
 class SimulationBulletinDemande(BaseModel):
-    net_a_payer: Decimal = Field(ge=0)
+    # V7 : « net » = net convenu HORS primes ; « brut » = salaire de base saisi.
+    mode: Literal["net", "brut"] = "net"
+    net_a_payer: Decimal = Field(default=Decimal("0"), ge=0)
+    salaire_base_brut: Decimal = Field(default=Decimal("0"), ge=0)
+    # Années complètes d'ancienneté (pour la prime d'ancienneté « selon ancienneté »).
+    anciennete_annees: int = Field(default=0, ge=0, le=60)
     indemnite_transport: Decimal = Field(default=Decimal("0"), ge=0)
     # Anciens champs (montants en F, imposables), conservés pour compatibilité.
     prime: Decimal = Field(default=Decimal("0"), ge=0)
@@ -228,6 +237,14 @@ class SimulationBulletinDemande(BaseModel):
     parts: Decimal = Field(default=Decimal("1"), ge=1, le=5)
     # Facultatif : calcul « à blanc » avec des paramètres en cours d'édition.
     parametres: ParametresPaieDonnees | None = None
+
+    @model_validator(mode="after")
+    def verifier_montant_saisi(self) -> "SimulationBulletinDemande":
+        if self.mode == "net" and self.net_a_payer <= 0:
+            raise ValueError("Saisissez le net convenu.")
+        if self.mode == "brut" and self.salaire_base_brut <= 0:
+            raise ValueError("Saisissez le salaire de base brut.")
+        return self
 
 
 class BulletinCalculeCreation(SimulationBulletinDemande):
@@ -267,6 +284,10 @@ class CalculBulletinLecture(BaseModel):
     brut_imposable: Decimal
     net_a_payer: Decimal
     net_cible: Decimal
+    # V7 : mode, net convenu (hors primes) obtenu, hausse du net due aux primes.
+    mode: str = "net"
+    net_convenu: Decimal = Decimal("0")
+    hausse_primes: Decimal = Decimal("0")
     # V6 : net obtenu − net souhaité (0 si exact) ; l'écran affiche
     # « Écart de X F avec le net demandé » quand il n'est pas nul.
     ecart: Decimal = Decimal("0")

@@ -101,15 +101,24 @@ async function soumettre(): Promise<void> {
 
 // --- V6 : modification / suppression d'un compte SANS écriture -----------
 
+// V7 : les boutons restent visibles pour tout compte de l'entreprise ; si le compte
+// porte des écritures, le clic affiche le message de refus (le backend le refuse aussi).
 function estModifiable(c: Compte): boolean {
-  return !!c.entreprise_id && !c.utilise && aPermission("compte.creer");
+  return !!c.entreprise_id && aPermission("compte.creer");
 }
+
+const MSG_COMPTE_UTILISE = "Ce compte comporte des écritures et ne peut être %action%";
 
 const compteEnEdition = ref<Compte | null>(null);
 const edition = reactive({ libelle: "", est_collectif: false });
 const erreurEdition = ref<string | null>(null);
 
 function ouvrirEdition(c: Compte): void {
+  if (c.utilise) {
+    erreurAction.value = MSG_COMPTE_UTILISE.replace("%action%", "modifié");
+    return;
+  }
+  erreurAction.value = null;
   compteEnEdition.value = c;
   edition.libelle = c.libelle;
   edition.est_collectif = c.est_collectif;
@@ -141,6 +150,11 @@ const suppressionOuverte = ref(false);
 const erreurAction = ref<string | null>(null);
 
 function demanderSuppression(c: Compte): void {
+  if (c.utilise) {
+    erreurAction.value = MSG_COMPTE_UTILISE.replace("%action%", "supprimé");
+    return;
+  }
+  erreurAction.value = null;
   compteASupprimer.value = c;
   suppressionOuverte.value = true;
 }
