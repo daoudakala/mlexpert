@@ -122,6 +122,12 @@ function estSupprimable(c: Compte): boolean {
 function estReaffichable(c: Compte): boolean {
   return !!c.masque && aPermission("compte.archiver");
 }
+// Style commun des boutons d'action de ligne : bouton discret à bordure, icône + texte,
+// teinte au survol, anneau de focus clavier.
+const classeBouton =
+  "inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs font-medium " +
+  "transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary";
+
 const estGlobal = (c: Compte | null): boolean => !!c && !c.entreprise_id;
 
 async function reafficherCompte(c: Compte): Promise<void> {
@@ -422,30 +428,48 @@ async function soumettreImport(): Promise<void> {
             :libelle="ligne.masque ? 'Masqué' : ligne.actif ? 'Actif' : 'Désactivé'"
             :tonalite="ligne.actif && !ligne.masque ? 'succes' : 'neutre'"
           />
-          <button
-            v-if="estModifiable(ligne)"
-            type="button"
-            class="text-xs text-primary hover:underline"
-            @click.stop="ouvrirEdition(ligne)"
-          >
-            Modifier
-          </button>
-          <button
-            v-if="estSupprimable(ligne)"
-            type="button"
-            class="text-xs text-danger hover:underline"
-            @click.stop="demanderSuppression(ligne)"
-          >
-            Supprimer
-          </button>
-          <button
-            v-if="estReaffichable(ligne)"
-            type="button"
-            class="text-xs text-primary hover:underline"
-            @click.stop="reafficherCompte(ligne)"
-          >
-            Réafficher
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button
+              v-if="estModifiable(ligne)"
+              type="button"
+              :class="[classeBouton, 'text-primary hover:border-primary hover:bg-surface-muted']"
+              :title="`Modifier le compte ${ligne.numero}`"
+              :aria-label="`Modifier le compte ${ligne.numero}`"
+              @click.stop="ouvrirEdition(ligne)"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 3.5l3 3L7 16H4v-3L13.5 3.5z" />
+              </svg>
+              Modifier
+            </button>
+            <button
+              v-if="estSupprimable(ligne)"
+              type="button"
+              :class="[classeBouton, 'text-danger hover:border-danger hover:bg-surface-muted']"
+              :title="estGlobal(ligne) ? `Retirer le compte ${ligne.numero} du plan de l'entreprise` : `Supprimer le compte ${ligne.numero}`"
+              :aria-label="`Supprimer le compte ${ligne.numero}`"
+              @click.stop="demanderSuppression(ligne)"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4" />
+              </svg>
+              Supprimer
+            </button>
+            <button
+              v-if="estReaffichable(ligne)"
+              type="button"
+              :class="[classeBouton, 'text-primary hover:border-primary hover:bg-surface-muted']"
+              :title="`Réafficher le compte ${ligne.numero}`"
+              :aria-label="`Réafficher le compte ${ligne.numero}`"
+              @click.stop="reafficherCompte(ligne)"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 10s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6z" />
+                <circle cx="10" cy="10" r="2.2" />
+              </svg>
+              Réafficher
+            </button>
+          </div>
         </div>
       </template>
     </BaseDataTable>
