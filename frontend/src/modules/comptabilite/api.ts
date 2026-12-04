@@ -727,12 +727,30 @@ export function useLignesLettrage(
   });
 }
 
+/** V7 : lettre automatique proposée pour le prochain lettrage de ce compte. */
+export function useProchaineLettre(
+  entrepriseId: Ref<string | null | undefined>,
+  compteId: Ref<string | null>,
+) {
+  return useQuery({
+    queryKey: computed(() => ["lignes-lettrage-prochaine-lettre", entrepriseId.value, compteId.value]),
+    queryFn: async () => {
+      const { data } = await apiClient.get<{ lettre: string }>(
+        `${racineCompta(entrepriseId)}/comptes/${compteId.value}/prochaine-lettre`,
+      );
+      return data.lettre;
+    },
+    enabled: () => !!entrepriseId.value && !!compteId.value,
+  });
+}
+
 export function useMutationsLettrage(entrepriseId: Ref<string | null | undefined>) {
   const queryClient = useQueryClient();
   const invalider = () => queryClient.invalidateQueries({ queryKey: ["lignes-lettrage"] });
 
   const lettrer = useMutation({
-    mutationFn: async (donnees: LettrageDemande) => {
+    // `code_lettrage` (V7) : lettre choisie ; absent = lettre automatique.
+    mutationFn: async (donnees: LettrageDemande & { code_lettrage?: string }) => {
       const { data } = await apiClient.post<LettrageReponse>(
         `${racineCompta(entrepriseId)}/lettrages`,
         donnees,

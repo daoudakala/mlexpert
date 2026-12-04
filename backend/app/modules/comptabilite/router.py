@@ -60,6 +60,7 @@ from app.modules.comptabilite.schemas import (
     ModeleEcritureCreation,
     ModeleEcritureLecture,
     ModeleEcritureMiseAJour,
+    ProchaineLettreLecture,
     ResumeJournalTresorerie,
 )
 from app.modules.comptabilite.service import (
@@ -1037,6 +1038,21 @@ def lister_lignes_lettrage(
     return [LigneLettrageLecture.model_validate(l) for l in lignes]
 
 
+@router.get(
+    "/entreprises/{entreprise_id}/comptes/{compte_id}/prochaine-lettre",
+    response_model=ProchaineLettreLecture,
+)
+def prochaine_lettre(
+    entreprise_id: uuid.UUID,
+    compte_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("ecriture.consulter")),
+    db: Session = Depends(get_db),
+) -> ProchaineLettreLecture:
+    """V7 : aperçu de la lettre automatique du prochain lettrage sur ce compte."""
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    return ProchaineLettreLecture(lettre=service.prochaine_lettre(compte_id))
+
+
 @router.post(
     "/entreprises/{entreprise_id}/lettrages",
     response_model=LettrageReponse,
@@ -1049,7 +1065,11 @@ def lettrer(
     db: Session = Depends(get_db),
 ) -> LettrageReponse:
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    code = service.lettrer(auteur_id=contexte.utilisateur_id, ligne_ecriture_ids=donnees.ligne_ecriture_ids)
+    code = service.lettrer(
+        auteur_id=contexte.utilisateur_id,
+        ligne_ecriture_ids=donnees.ligne_ecriture_ids,
+        code_lettrage=donnees.code_lettrage,
+    )
     db.commit()
     return LettrageReponse(code_lettrage=code)
 

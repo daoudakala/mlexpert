@@ -37,6 +37,7 @@ la portée de cette étape.
 """
 
 import calendar
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -2245,12 +2246,10 @@ class ServiceComptabilite:
             lettre = chr(ord("A") + reste) + lettre
         return lettre
 
-    def _prochaine_lettre(self, compte_id: uuid.UUID) -> str:
-        """Première lettre libre pour CE compte : une lettre est unique par
-        compte (le même code peut servir sur un autre compte) et redevient
-        libre si son lettrage est annulé. Les anciens codes aléatoires
-        (« LET… ») sont ignorés."""
-        utilisees = set(
+    def _lettres_utilisees(self, compte_id: uuid.UUID) -> set[str]:
+        """Lettres déjà prises sur CE compte (une lettre est unique par compte et
+        redevient libre si son lettrage est annulé)."""
+        return set(
             self.db.scalars(
                 select(LigneEcriture.code_lettrage)
                 .where(
@@ -2261,12 +2260,28 @@ class ServiceComptabilite:
                 .distinct()
             ).all()
         )
+
+    def prochaine_lettre(self, compte_id: uuid.UUID) -> str:
+        """Aperçu (lecture seule) de la lettre automatique pour ce compte."""
+        self._obtenir_compte_ou_lever(compte_id)
+        return self._prochaine_lettre(compte_id)
+
+    def _prochaine_lettre(self, compte_id: uuid.UUID) -> str:
+        """Première lettre libre pour CE compte. Les anciens codes aléatoires
+        (« LET… ») sont ignorés."""
+        utilisees = self._lettres_utilisees(compte_id)
         rang = 0
         while self._lettre_depuis_rang(rang) in utilisees:
             rang += 1
         return self._lettre_depuis_rang(rang)
 
-    def lettrer(self, *, auteur_id: uuid.UUID, ligne_ecriture_ids: list[uuid.UUID]) -> str:
+    def lettrer(
+        self,
+        *,
+        auteur_id: uuid.UUID,
+        ligne_ecriture_ids: list[uuid.UUID],
+        code_lettrage: str | None = None,
+    ) -> str:
         if len(ligne_ecriture_ids) < 2:
             raise ValidationMetier("Le lettrage nécessite au moins deux lignes.")
         lignes = self.lignes_ecriture.obtenir_plusieurs(ligne_ecriture_ids)
@@ -2308,7 +2323,20 @@ class ServiceComptabilite:
         if solde != 0:
             raise ValidationMetier(f"Le lettrage n'est pas équilibré : solde {solde} ≠ 0.")
 
-        code = self._prochaine_lettre(compte.id)
+        if code_lettrage and code_lettrage.strip():
+            # V7 : lettre choisie par la personne (A, B… AA) — unique PAR COMPTE.
+            code = code_lettrage.strip().upper()
+            if not re.fullmatch(r"[A-Z]{1,3}", code):
+                raise ValidationMetier(
+                    "La lettre de lettrage doit comporter de 1 à 3 lettres de l'alphabet (ex. A, B, AA)."
+                )
+            if code in self._lettres_utilisees(compte.id):
+                raise ValidationMetier(
+                    f"La lettre {code} est déjà utilisée sur le compte {compte.numero} : "
+                    "choisissez-en une autre ou laissez le choix automatique."
+                )
+        else:
+            code = self._prochaine_lettre(compte.id)
         for ligne in lignes:
             ligne.code_lettrage = code
         self.db.flush()

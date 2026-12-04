@@ -31,8 +31,15 @@ import { computed, reactive, ref } from "vue";
 
 import { useAuth } from "@/core/auth/useAuth";
 import { messageErreur } from "@/core/api/erreurs";
+import ConfirmDialog from "@/core/ui/ConfirmDialog.vue";
 import { formaterMontant } from "@/core/ui/formatage";
-import { exporterLettrage, useComptesEntreprise, useLignesLettrage, useMutationsLettrage } from "./api";
+import {
+  exporterLettrage,
+  useComptesEntreprise,
+  useLignesLettrage,
+  useMutationsLettrage,
+  useProchaineLettre,
+} from "./api";
 import { useListeTiers } from "@/modules/tiers/api";
 import { proposerGroupesLettrage } from "./proposerGroupesLettrage";
 import type { LigneLettrage as LigneLettrageBase } from "./types";
@@ -66,6 +73,9 @@ const pretAAfficher = computed(() => !!compteId.value && (!compteActif.value?.es
 function surChangementCompte(): void {
   tiersId.value = null;
   selection.clear();
+  messageLettrage.value = null;
+  erreurLettrage.value = null;
+  lettreChoisie.value = "";
 }
 
 const onglet = ref<"non-lettrees" | "lettrees">("non-lettrees");
@@ -139,12 +149,30 @@ function selectionnerProposition(lignes: LigneLettrage[]): void {
 }
 
 const { lettrer, delettrer, lettrerAutomatiquement } = useMutationsLettrage(entrepriseId);
+
+// V7 : lettre au choix (A, B… AA) ; vide = lettre automatique (aperçu en grisé).
+const lettreChoisie = ref("");
+const { data: prochaineLettre } = useProchaineLettre(
+  entrepriseId,
+  computed(() => (pretAAfficher.value ? compteId.value : null)),
+);
+function normaliserLettre(): void {
+  lettreChoisie.value = lettreChoisie.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3);
+}
 const erreurLettrage = ref<string | null>(null);
+// V7 : confirmation affichée après un lettrage réussi, avec la lettre attribuée.
+const messageLettrage = ref<string | null>(null);
 
 async function soumettreLettrage(): Promise<void> {
   erreurLettrage.value = null;
+  messageLettrage.value = null;
   try {
-    await lettrer.mutateAsync({ ligne_ecriture_ids: Array.from(selection) });
+    const r = await lettrer.mutateAsync({
+      ligne_ecriture_ids: Array.from(selection),
+      code_lettrage: lettreChoisie.value || undefined,
+    });
+    lettreChoisie.value = "";
+    messageLettrage.value = `Lettrage ${r.code_lettrage} enregistré : total débit = total crédit.`;
     selection.clear();
   } catch (e) {
     erreurLettrage.value = messageErreur(e);
@@ -182,12 +210,36 @@ async function lettrerAuto(): Promise<void> {
   }
 }
 
+// V7 : le délettrage demande une confirmation (action qui défait un rapprochement).
+const groupeAAnnuler = ref<string | null>(null);
+const annulationOuverte = ref(false);
+
+function demanderDelettrage(code: string): void {
+  groupeAAnnuler.value = code;
+  annulationOuverte.value = true;
+}
+
+function totalDebit(lignes: LigneLettrage[]): number {
+  return lignes.reduce((s, l) => s + Number(l.debit), 0);
+}
+function totalCredit(lignes: LigneLettrage[]): number {
+  return lignes.reduce((s, l) => s + Number(l.credit), 0);
+}
+
+async function confirmerDelettrage(): Promise<void> {
+  if (groupeAAnnuler.value) await delettrerGroupe(groupeAAnnuler.value);
+  groupeAAnnuler.value = null;
+}
+
 async function delettrerGroupe(code: string): Promise<void> {
   if (!compteId.value) return;
   erreurLettrage.value = null;
+  messageLettrage.value = null;
   try {
+    messageLettrage.value = `Lettrage ${code} annulé : les lignes sont de nouveau disponibles.`;
     await delettrer.mutateAsync({ codeLettrage: code, compteId: compteId.value });
   } catch (e) {
+    messageLettrage.value = null;
     erreurLettrage.value = messageErreur(e);
   }
 }
@@ -344,7 +396,18 @@ async function delettrerGroupe(code: string): Promise<void> {
               Il faut des lignes d'au moins deux journaux différents.
             </p>
             <p v-if="erreurLettrage" class="mt-1 text-danger">{{ erreurLettrage }}</p>
+            <p v-if="messageLettrage" class="mt-1 text-success">{{ messageLettrage }}</p>
           </div>
+          <div class="flex items-center gap-2">
+            <label class="text-sm text-text-muted" for="lettre-choisie">Lettre</label>
+            <input
+              id="lettre-choisie"
+              v-model="lettreChoisie"
+              maxlength="3"
+              :placeholder="prochaineLettre ? `Auto : ${prochaineLettre}` : 'Auto'"
+              class="w-24 rounded-md border border-border px-2 py-1.5 text-center text-sm uppercase text-text"
+              @input="normaliserLettre"
+            />
           <button
             type="button"
             :disabled="!peutLettrer || lettrer.isPending.value"
@@ -353,6 +416,7 @@ async function delettrerGroupe(code: string): Promise<void> {
           >
             Lettrer
           </button>
+          </div>
         </div>
       </div>
 
@@ -360,23 +424,39 @@ async function delettrerGroupe(code: string): Promise<void> {
         <p v-if="chargementLettrees" class="text-sm text-text-muted">Chargement…</p>
         <p v-else-if="groupesLettres.length === 0" class="text-sm text-text-muted">Aucun lettrage pour le moment.</p>
         <p v-if="erreurLettrage" class="text-sm text-danger">{{ erreurLettrage }}</p>
+        <p v-if="messageLettrage" class="text-sm text-success">{{ messageLettrage }}</p>
         <div v-for="[code, lignes] in groupesLettres" :key="code" class="overflow-hidden rounded-lg border border-border">
           <div class="flex items-center justify-between bg-surface-muted px-3 py-2">
-            <span class="text-sm font-medium text-text">Lettre {{ code }}</span>
+            <span class="text-sm font-medium text-text">
+              Lettre {{ code }}
+              <span class="ml-2 text-xs font-normal text-text-muted">
+                Débit {{ formaterMontant(totalDebit(lignes)) }} · Crédit {{ formaterMontant(totalCredit(lignes)) }}
+              </span>
+            </span>
             <button
               v-if="aPermission('lettrage.annuler')"
               type="button"
               class="text-sm text-danger hover:underline"
-              @click="delettrerGroupe(code)"
+              @click="demanderDelettrage(code)"
             >
               Annuler ce lettrage
             </button>
           </div>
           <table class="w-full text-sm">
+            <thead class="text-left text-xs font-medium uppercase text-text-muted">
+              <tr>
+                <th class="px-3 py-2">Date</th>
+                <th class="px-3 py-2">Journal</th>
+                <th class="px-3 py-2">N°</th>
+                <th class="px-3 py-2">Référence</th>
+                <th class="px-3 py-2">Libellé</th>
+                <th class="px-3 py-2 text-right">Débit</th>
+                <th class="px-3 py-2 text-right">Crédit</th>
+              </tr>
+            </thead>
             <tbody class="divide-y divide-border">
               <tr v-for="l in lignes" :key="l.id">
                 <td class="px-3 py-2 text-text">{{ l.date_ecriture }}</td>
-                <td class="px-3 py-2 text-text">{{ l.code_journal ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.code_journal ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.numero ?? "—" }}</td>
                 <td class="px-3 py-2 text-text">{{ l.reference_piece ?? "—" }}</td>
@@ -389,5 +469,14 @@ async function delettrerGroupe(code: string): Promise<void> {
         </div>
       </div>
     </template>
+
+    <ConfirmDialog
+      v-model:ouvert="annulationOuverte"
+      titre="Annuler ce lettrage ?"
+      :message="`Le lettrage ${groupeAAnnuler} sera annulé : ses lignes redeviendront non lettrées et la lettre sera de nouveau disponible.`"
+      libelle-confirmer="Annuler le lettrage"
+      dangereux
+      @confirmer="confirmerDelettrage"
+    />
   </div>
 </template>

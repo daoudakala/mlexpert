@@ -299,10 +299,16 @@ class LigneLettrageLecture(BaseModel):
 
 class LettrageDemande(BaseModel):
     ligne_ecriture_ids: list[uuid.UUID] = Field(min_length=2)
+    # V7 : lettre choisie (A, B… AA, 1 à 3 lettres) ; vide = lettre automatique.
+    code_lettrage: str | None = Field(default=None, max_length=3)
 
 
 class LettrageReponse(BaseModel):
     code_lettrage: str
+
+
+class ProchaineLettreLecture(BaseModel):
+    lettre: str
 
 
 class DelettrageDemande(BaseModel):
