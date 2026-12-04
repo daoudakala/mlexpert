@@ -78,6 +78,29 @@ router = APIRouter(prefix="/comptabilite", tags=["Comptabilité"])
 # --- Référentiel global : administration de plateforme -----------------------
 
 
+def _lectures_comptes(service: ServiceComptabilite, comptes: list, utilises: set | None = None) -> list[CompteLecture]:
+    """V7 : construit les lectures en appliquant les personnalisations de
+    l'entreprise (libellé propre, masquage) aux comptes du référentiel global,
+    sans jamais modifier l'objet partagé."""
+    persos = service.personnalisations(comptes)
+    resultat = []
+    for c in comptes:
+        lecture = CompteLecture.model_validate(c)
+        if utilises is not None:
+            lecture.utilise = c.id in utilises
+        perso = persos.get(c.id)
+        if perso is not None:
+            lecture.libelle_origine = c.libelle
+            if perso.libelle:
+                lecture.libelle = perso.libelle
+                lecture.personnalise = True
+            if perso.masque:
+                lecture.masque = True
+                lecture.actif = False
+        resultat.append(lecture)
+    return resultat
+
+
 @router.post("/comptes", response_model=CompteLecture, status_code=status.HTTP_201_CREATED)
 def creer_compte_global(
     donnees: CompteCreation,
@@ -160,12 +183,7 @@ def lister_comptes_entreprise(
         decalage=decalage,
     )
     utilises = service.comptes_utilises([c.id for c in comptes])
-    resultat = []
-    for c in comptes:
-        lecture = CompteLecture.model_validate(c)
-        lecture.utilise = c.id in utilises
-        resultat.append(lecture)
-    return resultat
+    return _lectures_comptes(service, comptes, utilises)
 
 
 @router.get(
@@ -180,7 +198,7 @@ def lister_comptes_collectifs(
     """Les comptes éligibles comme compte collectif d'un tiers (module
     `tiers`, à venir)."""
     service = ServiceComptabilite(db, contexte.entreprise_id)
-    return [CompteLecture.model_validate(c) for c in service.lister_comptes_collectifs()]
+    return _lectures_comptes(service, service.lister_comptes_collectifs())
 
 
 @router.post(
@@ -257,7 +275,24 @@ def modifier_extension_compte(
         est_collectif=donnees.est_collectif,
     )
     db.commit()
-    return CompteLecture.model_validate(compte)
+    return _lectures_comptes(service, [compte], service.comptes_utilises([compte.id]))[0]
+
+
+@router.post(
+    "/entreprises/{entreprise_id}/comptes/{compte_id}/reafficher",
+    response_model=CompteLecture,
+)
+def reafficher_compte(
+    entreprise_id: uuid.UUID,
+    compte_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte.archiver")),
+    db: Session = Depends(get_db),
+) -> CompteLecture:
+    """V7 : annule le masquage d'un compte du plan global pour cette entreprise."""
+    service = ServiceComptabilite(db, contexte.entreprise_id)
+    compte = service.reafficher_compte_global(compte_id, auteur_id=contexte.utilisateur_id)
+    db.commit()
+    return _lectures_comptes(service, [compte], set())[0]
 
 
 @router.post(

@@ -171,6 +171,31 @@ class Compte(IdentifiantMixin, HorodatageMixin, Base):
     )
 
 
+class CompteEntreprise(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
+    """V7 : personnalisation, propre à UNE entreprise, d'un compte du
+    référentiel global. Le compte global (partagé par toutes les entreprises)
+    n'est JAMAIS modifié : on enregistre ici seulement ce qui change pour
+    cette entreprise.
+
+    - `libelle` : libellé propre à l'entreprise (NULL = libellé du référentiel) ;
+    - `masque` : le compte est retiré du plan de l'entreprise (listes, choix de
+      comptes) — c'est la « suppression » d'un compte global, réversible.
+
+    Une ligne par (entreprise, compte global). Interdit dès que le compte
+    porte des écritures de l'entreprise (règle vérifiée par le service)."""
+
+    __tablename__ = "comptes_entreprise"
+    __table_args__ = (UniqueConstraint("entreprise_id", "compte_id"),)
+
+    compte_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("comptes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    libelle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    masque: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+
+
 class Journal(IdentifiantMixin, HorodatageMixin, EntrepriseMixin, Base):
     __tablename__ = "journaux"
     __table_args__ = (

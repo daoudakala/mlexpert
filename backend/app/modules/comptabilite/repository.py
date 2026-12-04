@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.comptabilite.models import (
     Compte,
+    CompteEntreprise,
     Ecriture,
     EcritureRecurrente,
     Journal,
@@ -97,9 +98,50 @@ class RepositoryComptes:
     def _visible_par_entreprise(self):
         return or_(Compte.entreprise_id.is_(None), Compte.entreprise_id == self.entreprise_id)
 
+    def _non_masque(self):
+        """V7 : exclut les comptes globaux masqués par cette entreprise."""
+        masques = select(CompteEntreprise.compte_id).where(
+            CompteEntreprise.entreprise_id == self.entreprise_id,
+            CompteEntreprise.masque.is_(True),
+        )
+        return Compte.id.not_in(masques)
+
     def obtenir(self, id_: uuid.UUID) -> Compte | None:
         requete = select(Compte).where(Compte.id == id_, self._visible_par_entreprise())
         return self.db.scalars(requete).first()
+
+    # --- V7 : personnalisations d'un compte global par l'entreprise -------
+
+    def obtenir_personnalisation(self, compte_id: uuid.UUID) -> CompteEntreprise | None:
+        requete = select(CompteEntreprise).where(
+            CompteEntreprise.entreprise_id == self.entreprise_id,
+            CompteEntreprise.compte_id == compte_id,
+        )
+        return self.db.scalars(requete).first()
+
+    def obtenir_ou_creer_personnalisation(self, compte_id: uuid.UUID) -> CompteEntreprise:
+        existante = self.obtenir_personnalisation(compte_id)
+        if existante is not None:
+            return existante
+        perso = CompteEntreprise(entreprise_id=self.entreprise_id, compte_id=compte_id, masque=False)
+        self.db.add(perso)
+        self.db.flush()
+        return perso
+
+    def personnalisations(self, compte_ids: list[uuid.UUID]) -> dict[uuid.UUID, CompteEntreprise]:
+        """Personnalisations de l'entreprise pour ces comptes, en un seul
+        aller-retour base."""
+        if not compte_ids:
+            return {}
+        requete = select(CompteEntreprise).where(
+            CompteEntreprise.entreprise_id == self.entreprise_id,
+            CompteEntreprise.compte_id.in_(compte_ids),
+        )
+        return {p.compte_id: p for p in self.db.scalars(requete).all()}
+
+    def est_masque(self, compte_id: uuid.UUID) -> bool:
+        perso = self.obtenir_personnalisation(compte_id)
+        return bool(perso is not None and perso.masque)
 
     def obtenir_par_numero_extension(self, numero: str) -> Compte | None:
         """Une extension EXISTANTE de cette entreprise pour ce numéro,
@@ -121,7 +163,7 @@ class RepositoryComptes:
     ) -> list[Compte]:
         requete = select(Compte).where(self._visible_par_entreprise())
         if actifs_seulement:
-            requete = requete.where(Compte.actif.is_(True))
+            requete = requete.where(Compte.actif.is_(True), self._non_masque())
         if recherche:
             motif = f"%{recherche}%"
             requete = requete.where(or_(Compte.numero.ilike(motif), Compte.libelle.ilike(motif)))
@@ -146,6 +188,7 @@ class RepositoryComptes:
             self._visible_par_entreprise(),
             Compte.est_collectif.is_(True),
             Compte.actif.is_(True),
+            self._non_masque(),
         )
         return list(self.db.scalars(requete).all())
 

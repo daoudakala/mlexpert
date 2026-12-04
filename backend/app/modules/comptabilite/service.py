@@ -735,9 +735,13 @@ class ServiceComptabilite:
         Seules les extensions de l'entreprise sont modifiables (jamais le
         référentiel global). Numéro et classe restent figés : pour les
         changer, supprimer le compte (jamais utilisé) puis le recréer."""
-        compte = self._obtenir_extension_ou_lever(compte_id)
+        compte = self._obtenir_compte_ou_lever(compte_id)
         if self.comptes_utilises([compte.id]):
             raise ValidationMetier("Ce compte comporte des écritures et ne peut être modifié")
+        if compte.entreprise_id is None:
+            return self._modifier_compte_global(
+                compte, auteur_id=auteur_id, libelle=libelle, lettrable=lettrable, est_collectif=est_collectif
+            )
         nouveau_lettrable = compte.lettrable if lettrable is None else lettrable
         nouveau_collectif = compte.est_collectif if est_collectif is None else est_collectif
         _valider_coherence_collectif(est_collectif=nouveau_collectif, lettrable=nouveau_lettrable)
@@ -791,7 +795,7 @@ class ServiceComptabilite:
         un sous-compte, un tiers (compte de regroupement), un modèle
         d'écriture ou une écriture récurrente. Dans ce cas, la seule option
         est la désactivation, qui conserve l'historique."""
-        compte = self._obtenir_extension_ou_lever(compte_id)
+        compte = self._obtenir_compte_ou_lever(compte_id)
 
         def _compter(requete) -> int:
             return int(self.db.scalar(requete) or 0)
@@ -804,7 +808,9 @@ class ServiceComptabilite:
         )
         if nb_lignes:
             raise ValidationMetier("Ce compte comporte des écritures et ne peut être supprimé")
-        if _compter(select(func.count(Compte.id)).where(Compte.compte_parent_id == compte.id)):
+        if _compter(select(func.count(Compte.id)).where(
+                Compte.compte_parent_id == compte.id, Compte.entreprise_id == self.entreprise_id
+            )):
             raise ValidationMetier(
                 f"Le compte {compte.numero} possède des sous-comptes : supprimez-les d'abord."
             )
@@ -830,6 +836,12 @@ class ServiceComptabilite:
                 "écriture récurrente."
             )
 
+        if compte.entreprise_id is None:
+            # V7 : compte du référentiel global — jamais supprimé (partagé), mais
+            # masqué pour cette entreprise seulement (réversible : `reafficher`).
+            self._masquer_compte_global(compte, auteur_id=auteur_id)
+            return
+
         numero, libelle = compte.numero, compte.libelle
         self.db.delete(compte)
         self.db.flush()
@@ -843,6 +855,104 @@ class ServiceComptabilite:
             description=f"Suppression du compte {numero} — {libelle}.",
             valeurs_avant={"numero": numero, "libelle": libelle},
         )
+
+    # --- V7 : comptes du référentiel global, personnalisés par entreprise ---
+
+    def personnalisations(self, comptes: list[Compte]) -> dict[uuid.UUID, object]:
+        """Personnalisations de l'entreprise pour ces comptes (libellé propre,
+        masquage) — appliquées à l'affichage par la couche API, jamais sur
+        l'objet `Compte` partagé lui-même."""
+        ids = [c.id for c in comptes if c.entreprise_id is None]
+        return self.comptes.personnalisations(ids)
+
+    def _modifier_compte_global(
+        self,
+        compte: Compte,
+        *,
+        auteur_id: uuid.UUID,
+        libelle: str | None,
+        lettrable: bool | None,
+        est_collectif: bool | None,
+    ) -> Compte:
+        """Renomme un compte du référentiel POUR CETTE ENTREPRISE seulement.
+        Le compte global n'est pas touché. Seul le libellé est personnalisable :
+        lettrable / collectif pilotent des règles communes (lettrage, tiers)."""
+        if (lettrable is not None and lettrable != compte.lettrable) or (
+            est_collectif is not None and est_collectif != compte.est_collectif
+        ):
+            raise ValidationMetier(
+                "Pour un compte du plan comptable global, seul le libellé peut être modifié."
+            )
+        perso = self.comptes.obtenir_ou_creer_personnalisation(compte.id)
+        avant = {"libelle": perso.libelle or compte.libelle}
+        if libelle is not None:
+            nouveau = libelle.strip()
+            # Revenir au libellé du référentiel supprime la personnalisation du libellé.
+            perso.libelle = None if nouveau == compte.libelle else nouveau
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Compte",
+            objet_id=compte.id,
+            description=f"Libellé personnalisé du compte {compte.numero} pour cette entreprise.",
+            valeurs_avant=avant,
+            valeurs_apres={"libelle": perso.libelle or compte.libelle},
+        )
+        return compte
+
+    def _masquer_compte_global(self, compte: Compte, *, auteur_id: uuid.UUID) -> None:
+        perso = self.comptes.obtenir_ou_creer_personnalisation(compte.id)
+        if perso.masque:
+            raise ValidationMetier("Ce compte est déjà supprimé du plan comptable de l'entreprise.")
+        perso.masque = True
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.ARCHIVER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Compte",
+            objet_id=compte.id,
+            description=f"Retrait du compte {compte.numero} du plan comptable de l'entreprise.",
+            valeurs_avant={"masque": False},
+            valeurs_apres={"masque": True},
+        )
+
+    def reafficher_compte_global(self, compte_id: uuid.UUID, *, auteur_id: uuid.UUID) -> Compte:
+        """Annule le masquage d'un compte global pour cette entreprise."""
+        compte = self._obtenir_compte_ou_lever(compte_id)
+        if compte.entreprise_id is not None:
+            raise ValidationMetier("Seuls les comptes du plan comptable global peuvent être réaffichés.")
+        perso = self.comptes.obtenir_personnalisation(compte.id)
+        if perso is None or not perso.masque:
+            raise ValidationMetier("Ce compte n'est pas masqué.")
+        perso.masque = False
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="comptabilite",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="Compte",
+            objet_id=compte.id,
+            description=f"Réaffichage du compte {compte.numero} dans le plan comptable de l'entreprise.",
+            valeurs_avant={"masque": True},
+            valeurs_apres={"masque": False},
+        )
+        return compte
+
+    def _verifier_compte_utilisable(self, compte: Compte) -> None:
+        """Un compte désactivé OU masqué par l'entreprise n'accepte plus de
+        nouvelle ligne (écriture, modèle, récurrence)."""
+        if not compte.actif:
+            raise ValidationMetier(f"Le compte {compte.numero} est désactivé.")
+        if compte.entreprise_id is None and self.comptes.est_masque(compte.id):
+            raise ValidationMetier(
+                f"Le compte {compte.numero} a été supprimé du plan comptable de l'entreprise."
+            )
 
     # --- Journaux ------------------------------------------------------------
 
@@ -1142,8 +1252,7 @@ class ServiceComptabilite:
             if ligne.sens not in ("debit", "credit"):
                 raise ValidationMetier("Le sens d'une ligne de modèle doit être 'debit' ou 'credit'.")
             compte = self._obtenir_compte_ou_lever(ligne.compte_id)
-            if not compte.actif:
-                raise ValidationMetier(f"Le compte {compte.numero} est désactivé.")
+            self._verifier_compte_utilisable(compte)
 
     def _remplacer_lignes_modele(self, modele_id: uuid.UUID, lignes: list[LigneModeleSaisie]) -> None:
         for ligne in lignes:
@@ -1384,8 +1493,7 @@ class ServiceComptabilite:
             if ligne.montant <= 0:
                 raise ValidationMetier("Le montant d'une ligne récurrente doit être strictement positif.")
             compte = self._obtenir_compte_ou_lever(ligne.compte_id)
-            if not compte.actif:
-                raise ValidationMetier(f"Le compte {compte.numero} est désactivé.")
+            self._verifier_compte_utilisable(compte)
         total_debit = sum((l.montant for l in lignes if l.sens == "debit"), Decimal("0"))
         total_credit = sum((l.montant for l in lignes if l.sens == "credit"), Decimal("0"))
         if total_debit != total_credit:
@@ -2514,8 +2622,7 @@ class ServiceComptabilite:
                     "les deux, jamais ni l'une ni l'autre)."
                 )
             compte = self._obtenir_compte_ou_lever(ligne.compte_id)
-            if not compte.actif:
-                raise ValidationMetier(f"Le compte {compte.numero} est désactivé.")
+            self._verifier_compte_utilisable(compte)
             if ligne.tiers_id is not None:
                 if not compte.lettrable:
                     raise ValidationMetier(

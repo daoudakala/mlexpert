@@ -64,6 +64,12 @@ class CompteLecture(BaseModel):
     # V6 : vrai si le compte porte au moins une écriture (donc non
     # modifiable / non supprimable). Renseigné par la route de liste.
     utilise: bool = False
+    # V7 : personnalisation propre à l'entreprise pour un compte du référentiel
+    # global — `masque` (retiré du plan de l'entreprise), `personnalise`
+    # (libellé propre), `libelle_origine` (libellé du référentiel).
+    masque: bool = False
+    personnalise: bool = False
+    libelle_origine: str | None = None
 
 
 class CompteImportIgnore(BaseModel):
