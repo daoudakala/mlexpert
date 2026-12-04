@@ -35,7 +35,14 @@ const TAILLE_PAGE = 50;
 const filtres = reactive<FiltresComptes>({ recherche: "", classe: null, limite: TAILLE_PAGE, decalage: 0 });
 const rechercheSaisie = ref("");
 const { data: comptes, isLoading } = useComptesEntreprise(entrepriseId, computed(() => filtres));
-const { creer, modifier, supprimer, importer } = useMutationsComptes(entrepriseId);
+const { creer, modifier, supprimer, reafficher, importer } = useMutationsComptes(entrepriseId);
+
+// V7 : afficher aussi les comptes masqués / désactivés (pour pouvoir les réafficher).
+const afficherMasques = ref(false);
+watch(afficherMasques, (v) => {
+  filtres.actifs_seulement = v ? false : undefined;
+  filtres.decalage = 0;
+});
 
 // Recherche interactive (au fil de la saisie), avec un petit délai pour ne
 // pas déclencher une requête à chaque frappe — seulement une fois que la
@@ -103,8 +110,27 @@ async function soumettre(): Promise<void> {
 
 // V7 : les boutons restent visibles pour tout compte de l'entreprise ; si le compte
 // porte des écritures, le clic affiche le message de refus (le backend le refuse aussi).
+// Tous les comptes (propres à l'entreprise OU du plan global) se modifient et se
+// suppriment, sauf s'ils portent des écritures. Pour un compte du plan global :
+// « modifier » = libellé propre à l'entreprise, « supprimer » = masquer pour elle.
 function estModifiable(c: Compte): boolean {
-  return !!c.entreprise_id && aPermission("compte.creer");
+  return !c.masque && aPermission("compte.creer");
+}
+function estSupprimable(c: Compte): boolean {
+  return !c.masque && aPermission("compte.archiver");
+}
+function estReaffichable(c: Compte): boolean {
+  return !!c.masque && aPermission("compte.archiver");
+}
+const estGlobal = (c: Compte | null): boolean => !!c && !c.entreprise_id;
+
+async function reafficherCompte(c: Compte): Promise<void> {
+  erreurAction.value = null;
+  try {
+    await reafficher.mutateAsync(c.id);
+  } catch (e) {
+    erreurAction.value = messageErreur(e);
+  }
 }
 
 const MSG_COMPTE_UTILISE = "Ce compte comporte des écritures et ne peut être %action%";
@@ -133,11 +159,14 @@ async function soumettreEdition(): Promise<void> {
   try {
     await modifier.mutateAsync({
       id: compteEnEdition.value.id,
-      donnees: {
-        libelle: edition.libelle.trim(),
-        lettrable: edition.est_collectif,
-        est_collectif: edition.est_collectif,
-      },
+      // Compte du plan global : seul le libellé change (pour cette entreprise).
+      donnees: estGlobal(compteEnEdition.value)
+        ? { libelle: edition.libelle.trim() }
+        : {
+            libelle: edition.libelle.trim(),
+            lettrable: edition.est_collectif,
+            est_collectif: edition.est_collectif,
+          },
     });
     compteEnEdition.value = null;
   } catch (e) {
@@ -334,10 +363,13 @@ async function soumettreImport(): Promise<void> {
         <label class="mb-1 block text-sm font-medium text-text">Libellé</label>
         <input v-model="edition.libelle" required minlength="2" class="w-full rounded-md border border-border px-3 py-2 text-text" />
       </div>
-      <label class="flex items-center gap-2 text-sm text-text">
+      <label v-if="!estGlobal(compteEnEdition)" class="flex items-center gap-2 text-sm text-text">
         <input v-model="edition.est_collectif" type="checkbox" />
         Compte collectif (tiers, lettrable)
       </label>
+      <p v-if="estGlobal(compteEnEdition)" class="text-xs text-text-muted">
+        Compte du plan comptable global : le nouveau libellé ne s'applique qu'à votre entreprise.
+      </p>
       <p class="text-xs text-text-muted">
         Le numéro et la classe ne changent pas : pour les corriger, supprime ce compte (tant qu'il n'a
         aucune écriture) puis recrée-le.
@@ -370,13 +402,26 @@ async function soumettreImport(): Promise<void> {
         <option value="">Toutes les classes</option>
         <option v-for="n in 9" :key="n" :value="n">Classe {{ n }}</option>
       </select>
+      <label class="flex items-center gap-2 text-sm text-text">
+        <input v-model="afficherMasques" type="checkbox" />
+        Afficher les comptes masqués / désactivés
+      </label>
     </div>
 
     <BaseDataTable :colonnes="colonnes" :lignes="comptes ?? []" :chargement="isLoading" message-vide="Aucun compte.">
       <template #cell-est_collectif="{ valeur }">{{ valeur ? "Oui" : "Non" }}</template>
+      <template #cell-libelle="{ ligne }">
+        <span :class="ligne.masque ? 'text-text-muted line-through' : ''">{{ ligne.libelle }}</span>
+        <span v-if="ligne.personnalise" class="ml-2 text-xs text-text-muted" :title="`Libellé d'origine : ${ligne.libelle_origine}`">
+          (renommé)
+        </span>
+      </template>
       <template #cell-actif="{ ligne }">
         <div class="flex items-center gap-2">
-          <StatutBadge :libelle="ligne.actif ? 'Actif' : 'Désactivé'" :tonalite="ligne.actif ? 'succes' : 'neutre'" />
+          <StatutBadge
+            :libelle="ligne.masque ? 'Masqué' : ligne.actif ? 'Actif' : 'Désactivé'"
+            :tonalite="ligne.actif && !ligne.masque ? 'succes' : 'neutre'"
+          />
           <button
             v-if="estModifiable(ligne)"
             type="button"
@@ -386,12 +431,20 @@ async function soumettreImport(): Promise<void> {
             Modifier
           </button>
           <button
-            v-if="estModifiable(ligne)"
+            v-if="estSupprimable(ligne)"
             type="button"
             class="text-xs text-danger hover:underline"
             @click.stop="demanderSuppression(ligne)"
           >
             Supprimer
+          </button>
+          <button
+            v-if="estReaffichable(ligne)"
+            type="button"
+            class="text-xs text-primary hover:underline"
+            @click.stop="reafficherCompte(ligne)"
+          >
+            Réafficher
           </button>
         </div>
       </template>
@@ -418,9 +471,13 @@ async function soumettreImport(): Promise<void> {
 
     <ConfirmDialog
       v-model:ouvert="suppressionOuverte"
-      titre="Supprimer ce compte ?"
-      :message="`Le compte ${compteASupprimer?.numero} sera supprimé définitivement. Possible uniquement s'il n'a aucune écriture.`"
-      libelle-confirmer="Supprimer"
+      :titre="estGlobal(compteASupprimer) ? 'Retirer ce compte du plan ?' : 'Supprimer ce compte ?'"
+      :message="
+        estGlobal(compteASupprimer)
+          ? `Le compte ${compteASupprimer?.numero} sera retiré du plan comptable de votre entreprise uniquement (il reste disponible pour les autres). Possible tant qu'il n'a aucune écriture ; vous pourrez le réafficher.`
+          : `Le compte ${compteASupprimer?.numero} sera supprimé définitivement. Possible uniquement s'il n'a aucune écriture.`
+      "
+      :libelle-confirmer="estGlobal(compteASupprimer) ? 'Retirer' : 'Supprimer'"
       dangereux
       @confirmer="confirmerSuppression"
     />

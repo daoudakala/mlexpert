@@ -51,6 +51,8 @@ export function useComptesCollectifs(entrepriseId: Ref<string | null | undefined
 export interface FiltresComptes {
   recherche?: string | null;
   classe?: number | null;
+  // V7 : false = inclut aussi les comptes masqués ou désactivés (défaut : actifs seulement).
+  actifs_seulement?: boolean;
   limite?: number;
   decalage?: number;
 }
@@ -75,6 +77,7 @@ export function useComptesEntreprise(
           params: {
             recherche: filtres.value.recherche || undefined,
             classe: filtres.value.classe ?? undefined,
+            actifs_seulement: filtres.value.actifs_seulement ?? undefined,
             limite: filtres.value.limite ?? 1000,
             decalage: filtres.value.decalage ?? 0,
           },
@@ -168,7 +171,16 @@ export function useMutationsComptes(entrepriseId: Ref<string | null | undefined>
     onSuccess: invalider,
   });
 
-  return { creer, modifier, desactiver, supprimer, importer };
+  // V7 : réaffiche un compte du plan global masqué pour cette entreprise.
+  const reafficher = useMutation({
+    mutationFn: async (id: string) => {
+      const { data } = await apiClient.post<Compte>(`${racineCompta(entrepriseId)}/comptes/${id}/reafficher`);
+      return data;
+    },
+    onSuccess: invalider,
+  });
+
+  return { creer, modifier, desactiver, supprimer, reafficher, importer };
 }
 
 // --- Mois de travail (périodes de l'exercice) -------------------------------
