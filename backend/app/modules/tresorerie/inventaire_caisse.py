@@ -1,9 +1,11 @@
 """V7 — Inventaire de caisse : décompte physique (billets et pièces par
 coupure) comparé au solde théorique (comptable) de la caisse.
 
-Le décompte validé est CONSERVÉ tel quel (pas de modification ni de
-suppression) avec le solde théorique du jour de l'inventaire et l'écart :
-écart = physique − théorique ; positif = excédent, négatif = déficit.
+Le décompte validé est conservé avec le solde théorique du jour de
+l'inventaire et l'écart : écart = physique − théorique ; positif = excédent,
+négatif = déficit. V7 : UN SEUL inventaire par caisse et par PÉRIODE (le mois
+de la date d'inventaire) ; un inventaire existant se MODIFIE (nouveau décompte,
+solde théorique et écart recalculés) mais ne se double pas ni ne se supprime.
 Aucune écriture comptable n'est générée (choix validé : l'écart est
 seulement enregistré et affiché).
 
@@ -24,7 +26,7 @@ from sqlalchemy import CheckConstraint, Date, ForeignKey, Numeric, String, Text,
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from app.core.exceptions import RessourceIntrouvable, ValidationMetier
+from app.core.exceptions import Conflit, RessourceIntrouvable, ValidationMetier
 from app.modules.comptabilite.models import Compte, Ecriture, Journal, LigneEcriture, StatutEcriture, TypeJournal
 from app.modules.comptabilite.repository import RepositoryComptes
 from app.modules.exercices.models import StatutExercice
@@ -101,6 +103,16 @@ class InventaireCaisseCreation(BaseModel):
     commentaire: str | None = Field(default=None, max_length=500)
 
 
+class InventaireCaisseMiseAJour(BaseModel):
+    """V7 : modification d'un inventaire existant. Le compte de caisse ne change
+    pas ; la date reste dans la même période (mois) que les autres règles."""
+
+    date_inventaire: date | None = None
+    type_inventaire: Literal["ponctuel", "periodique", "annuel"] | None = None
+    detail: list[CoupureSaisie] | None = Field(default=None, max_length=20)
+    commentaire: str | None = Field(default=None, max_length=500)
+
+
 class InventaireCaisseLecture(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -115,6 +127,7 @@ class InventaireCaisseLecture(BaseModel):
     detail: list[dict]
     commentaire: str | None
     cree_le: datetime
+    modifie_le: datetime | None = None
 
 
 class SoldeTheoriqueLecture(BaseModel):
@@ -185,20 +198,48 @@ class ServiceInventaireCaisse:
                 solde += Decimal(fiche.solde_initial)
         return exercice.id, solde
 
-    def creer(self, donnees: InventaireCaisseCreation, *, auteur_id: uuid.UUID) -> InventaireCaisse:
-        exercice_id, theorique = self.solde_theorique(donnees.compte_comptable_id, donnees.date_inventaire)
-        exercice = self.exercices.obtenir(exercice_id)
-        if exercice.statut != StatutExercice.OUVERT.value:
-            raise ValidationMetier("Impossible d'enregistrer un inventaire sur un exercice clôturé.")
+    @staticmethod
+    def _detail_depuis(saisies: list[CoupureSaisie]) -> tuple[list[dict], Decimal]:
         coupures: dict[tuple[str, int], int] = {}
-        for c in donnees.detail:
+        for c in saisies:
             coupures[(c.nature, c.valeur)] = coupures.get((c.nature, c.valeur), 0) + c.quantite
         detail = [
             {"nature": nature, "valeur": valeur, "quantite": quantite, "montant": valeur * quantite}
             for (nature, valeur), quantite in sorted(coupures.items(), key=lambda x: (x[0][0], -x[0][1]))
             if quantite > 0
         ]
-        physique = Decimal(sum(d["montant"] for d in detail))
+        return detail, Decimal(sum(d["montant"] for d in detail))
+
+    def _verifier_periode_libre(
+        self, compte_comptable_id: uuid.UUID, date_inventaire: date, *, sauf_id: uuid.UUID | None = None
+    ) -> None:
+        """V7 : un seul inventaire par caisse et par période (mois). Si un
+        inventaire existe déjà, on renvoie son identifiant pour que l'écran
+        propose de le MODIFIER."""
+        for existant in self.inventaires.lister_pour_compte(compte_comptable_id):
+            if existant.id == sauf_id:
+                continue
+            d = existant.date_inventaire
+            if (d.year, d.month) == (date_inventaire.year, date_inventaire.month):
+                raise Conflit(
+                    f"Un inventaire de caisse existe déjà pour {date_inventaire.strftime('%m/%Y')} "
+                    f"(inventaire du {d.strftime('%d/%m/%Y')}) : modifiez-le au lieu d'en créer un autre.",
+                    details={"inventaire_id": str(existant.id)},
+                )
+
+    def obtenir(self, inventaire_id: uuid.UUID) -> InventaireCaisse:
+        inventaire = self.inventaires.obtenir(inventaire_id)
+        if inventaire is None:
+            raise RessourceIntrouvable("Inventaire de caisse introuvable.")
+        return inventaire
+
+    def creer(self, donnees: InventaireCaisseCreation, *, auteur_id: uuid.UUID) -> InventaireCaisse:
+        exercice_id, theorique = self.solde_theorique(donnees.compte_comptable_id, donnees.date_inventaire)
+        exercice = self.exercices.obtenir(exercice_id)
+        if exercice.statut != StatutExercice.OUVERT.value:
+            raise ValidationMetier("Impossible d'enregistrer un inventaire sur un exercice clôturé.")
+        self._verifier_periode_libre(donnees.compte_comptable_id, donnees.date_inventaire)
+        detail, physique = self._detail_depuis(donnees.detail)
         inventaire = InventaireCaisse(
             exercice_id=exercice_id,
             compte_comptable_id=donnees.compte_comptable_id,
@@ -225,6 +266,62 @@ class ServiceInventaireCaisse:
                 f"Inventaire de caisse {donnees.type_inventaire} du {donnees.date_inventaire.isoformat()} : "
                 f"théorique {theorique}, physique {physique} ({sens})."
             ),
+        )
+        return inventaire
+
+    def modifier(
+        self, inventaire_id: uuid.UUID, donnees: InventaireCaisseMiseAJour, *, auteur_id: uuid.UUID
+    ) -> InventaireCaisse:
+        """V7 : corrige un inventaire existant (nouveau décompte, type, date,
+        commentaire). Le solde théorique et l'écart sont recalculés à la date
+        retenue. Interdit sur un exercice clôturé ; une seule période (mois)
+        par caisse reste garantie."""
+        inventaire = self.obtenir(inventaire_id)
+        ancien_exercice = self.exercices.obtenir(inventaire.exercice_id)
+        if ancien_exercice is None or ancien_exercice.statut != StatutExercice.OUVERT.value:
+            raise ValidationMetier("Impossible de modifier un inventaire d'un exercice clôturé.")
+        avant = {
+            "date": inventaire.date_inventaire.isoformat(),
+            "type": inventaire.type_inventaire,
+            "physique": str(inventaire.solde_physique),
+            "ecart": str(inventaire.ecart),
+        }
+        nouvelle_date = donnees.date_inventaire or inventaire.date_inventaire
+        exercice_id, theorique = self.solde_theorique(inventaire.compte_comptable_id, nouvelle_date)
+        exercice = self.exercices.obtenir(exercice_id)
+        if exercice.statut != StatutExercice.OUVERT.value:
+            raise ValidationMetier("Impossible d'enregistrer un inventaire sur un exercice clôturé.")
+        self._verifier_periode_libre(inventaire.compte_comptable_id, nouvelle_date, sauf_id=inventaire.id)
+
+        if donnees.detail is not None:
+            inventaire.detail, inventaire.solde_physique = self._detail_depuis(donnees.detail)
+        if donnees.type_inventaire is not None:
+            inventaire.type_inventaire = donnees.type_inventaire
+        if "commentaire" in donnees.model_fields_set:
+            inventaire.commentaire = donnees.commentaire
+        inventaire.date_inventaire = nouvelle_date
+        inventaire.exercice_id = exercice_id
+        inventaire.solde_theorique = theorique
+        inventaire.ecart = inventaire.solde_physique - theorique
+        self.db.flush()
+        self.journal_activite.enregistrer(
+            module="tresorerie",
+            type_action=TypeAction.MODIFIER,
+            utilisateur_id=auteur_id,
+            entreprise_id=self.entreprise_id,
+            type_objet="InventaireCaisse",
+            objet_id=inventaire.id,
+            description=(
+                f"Modification de l'inventaire de caisse du {inventaire.date_inventaire.isoformat()} : "
+                f"théorique {theorique}, physique {inventaire.solde_physique}."
+            ),
+            valeurs_avant=avant,
+            valeurs_apres={
+                "date": inventaire.date_inventaire.isoformat(),
+                "type": inventaire.type_inventaire,
+                "physique": str(inventaire.solde_physique),
+                "ecart": str(inventaire.ecart),
+            },
         )
         return inventaire
 

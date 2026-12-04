@@ -35,6 +35,14 @@ export interface InventaireCaisse {
   detail: { nature: string; valeur: number; quantite: number; montant: number }[];
   commentaire: string | null;
   cree_le: string;
+  modifie_le?: string | null;
+}
+
+export interface InventaireCaisseMiseAJour {
+  date_inventaire?: string;
+  type_inventaire?: TypeInventaireCaisse;
+  detail?: CoupureSaisie[];
+  commentaire?: string | null;
 }
 
 export interface SoldeTheorique {
@@ -90,6 +98,18 @@ export function useCreerInventaireCaisse(entrepriseId: Ref<string | null | undef
   return useMutation({
     mutationFn: async (donnees: InventaireCaisseCreation) => {
       const { data } = await apiClient.post<InventaireCaisse>(racine(entrepriseId), donnees);
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["inventaires-caisse"] }),
+  });
+}
+
+/** V7 : modification d'un inventaire existant (un seul inventaire par caisse et par mois). */
+export function useModifierInventaireCaisse(entrepriseId: Ref<string | null | undefined>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (p: { id: string; donnees: InventaireCaisseMiseAJour }) => {
+      const { data } = await apiClient.patch<InventaireCaisse>(`${racine(entrepriseId)}/${p.id}`, p.donnees);
       return data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["inventaires-caisse"] }),

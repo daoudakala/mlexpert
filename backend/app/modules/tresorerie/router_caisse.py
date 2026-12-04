@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.modules.tresorerie.inventaire_caisse import (
     InventaireCaisseCreation,
     InventaireCaisseLecture,
+    InventaireCaisseMiseAJour,
     ServiceInventaireCaisse,
     SoldeTheoriqueLecture,
 )
@@ -69,5 +70,31 @@ def creer_inventaire_caisse(
 ) -> InventaireCaisseLecture:
     service = ServiceInventaireCaisse(db, contexte.entreprise_id)
     inventaire = service.creer(donnees, auteur_id=contexte.utilisateur_id)
+    db.commit()
+    return InventaireCaisseLecture.model_validate(inventaire)
+
+
+@router.get("/entreprises/{entreprise_id}/inventaires-caisse/{inventaire_id}", response_model=InventaireCaisseLecture)
+def lire_inventaire_caisse(
+    entreprise_id: uuid.UUID,
+    inventaire_id: uuid.UUID,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte_bancaire.consulter")),
+    db: Session = Depends(get_db),
+) -> InventaireCaisseLecture:
+    service = ServiceInventaireCaisse(db, contexte.entreprise_id)
+    return InventaireCaisseLecture.model_validate(service.obtenir(inventaire_id))
+
+
+@router.patch("/entreprises/{entreprise_id}/inventaires-caisse/{inventaire_id}", response_model=InventaireCaisseLecture)
+def modifier_inventaire_caisse(
+    entreprise_id: uuid.UUID,
+    inventaire_id: uuid.UUID,
+    donnees: InventaireCaisseMiseAJour,
+    contexte: ContexteEntreprise = Depends(exiger_permission("compte_bancaire.creer")),
+    db: Session = Depends(get_db),
+) -> InventaireCaisseLecture:
+    """V7 : corrige un inventaire existant (un seul inventaire par caisse et par mois)."""
+    service = ServiceInventaireCaisse(db, contexte.entreprise_id)
+    inventaire = service.modifier(inventaire_id, donnees, auteur_id=contexte.utilisateur_id)
     db.commit()
     return InventaireCaisseLecture.model_validate(inventaire)
